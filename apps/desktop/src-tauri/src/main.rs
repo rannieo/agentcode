@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use pty_host::{PtyHost, SessionId, SpawnOpts};
@@ -21,28 +22,57 @@ fn err(e: impl ToString) -> String {
     e.to_string()
 }
 
-#[tauri::command]
+#[derive(Clone, Copy, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+enum Agent {
+    Shell,
+    Claude,
+    Codex,
+}
+
+fn user_shell() -> String {
+    std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into())
+}
+
+/// Resolved once per run; warmed at startup so the first spawn rarely waits.
+fn login_path() -> Option<&'static str> {
+    static PATH: OnceLock<Option<String>> = OnceLock::new();
+    PATH.get_or_init(|| pty_host::login_path(&user_shell()))
+        .as_deref()
+}
+
+// async: may block on the login-shell PATH lookup, so keep it off the main thread.
+#[tauri::command(async)]
 #[specta::specta]
 fn pty_spawn(
     host: State<'_, PtyHost>,
+    agent: Agent,
     cols: u16,
     rows: u16,
     on_data: Channel<PtyBytes>,
     on_exit: Channel<u32>,
 ) -> CmdResult<SessionId> {
-    // Note: step 1 runs the login shell in $HOME; agent CLIs + worktree cwd arrive in step 2.
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    // Agents get no extra flags: native behavior, permissions untouched.
+    let (program, args) = match agent {
+        Agent::Shell => (user_shell(), vec!["-l".into()]),
+        Agent::Claude => ("claude".into(), vec![]),
+        Agent::Codex => ("codex".into(), vec![]),
+    };
+    // Note: $HOME until projects/worktrees give sessions a real cwd (steps 3 and 5).
     let cwd = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| "/".into());
     let mut env = Vec::new();
+    if let Some(path) = login_path() {
+        env.push(("PATH".into(), path.into()));
+    }
     // Finder-launched apps get no LANG; without it zsh/CLIs mangle UTF-8.
     if std::env::var_os("LANG").is_none() {
         env.push(("LANG".into(), "en_US.UTF-8".into()));
     }
     let opts = SpawnOpts {
-        program: shell,
-        args: vec!["-l".into()],
+        program,
+        args,
         cwd,
         env,
         cols,
@@ -116,6 +146,8 @@ fn main() {
     let builder = specta_builder();
     #[cfg(debug_assertions)]
     export_bindings(&builder);
+
+    std::thread::spawn(login_path);
 
     tauri::Builder::default()
         .manage(PtyHost::new())

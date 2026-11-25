@@ -277,9 +277,48 @@ impl PtyHost {
     }
 }
 
+/// PATH as the user's login + interactive shell builds it. Finder-launched apps
+/// inherit launchd's bare PATH, which misses Homebrew, nvm, `~/.local/bin`, etc.
+/// Returns None if the shell fails or takes longer than 5s.
+pub fn login_path(shell: &str) -> Option<String> {
+    const MARK: &str = "__AGENTCODE_PATH__";
+    let mut child = std::process::Command::new(shell)
+        .args(["-l", "-i", "-c", &format!("printf '{MARK}%s{MARK}' \"$PATH\"")])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut s = String::new();
+        let _ = stdout.read_to_string(&mut s);
+        let _ = tx.send(s);
+    });
+    // Note: waits for EOF, so an rc file that leaves a daemon holding stdout hits the timeout.
+    let out = rx.recv_timeout(Duration::from_secs(5));
+    if out.is_err() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    out.ok()?
+        .split(MARK)
+        .nth(1)
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_path_reads_shell_path() {
+        let p = login_path("/bin/sh").expect("sh reports a PATH");
+        assert!(p.split(':').any(|d| d == "/usr/bin"), "{p}");
+        assert_eq!(login_path("/nonexistent/shell"), None);
+    }
 
     fn sh(script: &str) -> SpawnOpts {
         SpawnOpts {

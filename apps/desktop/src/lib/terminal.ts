@@ -3,7 +3,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { WebglAddon } from '@xterm/addon-webgl'
 import { Channel } from '@tauri-apps/api/core'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
-import { commands } from '../bindings.ts'
+import { commands, type Agent } from '../bindings.ts'
 import { xtermHandlesKey } from './keys.ts'
 
 export interface TermHandle {
@@ -33,7 +33,10 @@ const shellQuote = (p: string) => `'${p.replaceAll("'", `'\\''`)}'`
  * Mounts xterm in `el` and connects it to a fresh PTY. The byte path is
  * Channel.onmessage -> per-frame batch -> term.write(); nothing here is reactive.
  */
-export async function mountTerminal(el: HTMLElement, opts: { optionAsMeta: boolean }): Promise<TermHandle> {
+export async function mountTerminal(
+  el: HTMLElement,
+  opts: { agent: Agent; optionAsMeta: boolean },
+): Promise<TermHandle> {
   const term = new Terminal({
     cursorBlink: false, // perf rule 1: a blinking cursor repaints forever
     macOptionIsMeta: opts.optionAsMeta,
@@ -73,6 +76,13 @@ export async function mountTerminal(el: HTMLElement, opts: { optionAsMeta: boole
     }
     term.write(out)
   }
+  // ResizeObserver is event-driven; refit at most once per frame.
+  let fitFrame = 0
+  const ro = new ResizeObserver(() => {
+    if (!fitFrame) fitFrame = requestAnimationFrame(() => ((fitFrame = 0), fit.fit()))
+  })
+  ro.observe(el)
+
   const onData = new Channel<ArrayBuffer>()
   onData.onmessage = (buf) => {
     pending.push(new Uint8Array(buf))
@@ -81,20 +91,26 @@ export async function mountTerminal(el: HTMLElement, opts: { optionAsMeta: boole
   const onExit = new Channel<number>()
   onExit.onmessage = (code) => term.write(`\r\n\x1b[2m[process exited: ${code}]\x1b[0m\r\n`)
 
-  const id = await commands.ptySpawn(term.cols, term.rows, onData, onExit)
+  let id: number
+  try {
+    id = await commands.ptySpawn(opts.agent, term.cols, term.rows, onData, onExit)
+  } catch (e) {
+    term.write(`\x1b[31mcould not start ${opts.agent}: ${String(e)}\x1b[0m\r\n`)
+    return {
+      focus: () => term.focus(),
+      dispose() {
+        ro.disconnect()
+        if (fitFrame) cancelAnimationFrame(fitFrame)
+        term.dispose()
+      },
+    }
+  }
 
   const subs = [
     term.onData((d) => void commands.ptyWrite(id, d)),
     term.onBinary((d) => void commands.ptyWriteBinary(id, Array.from(d, (c) => c.charCodeAt(0) & 0xff))),
     term.onResize(({ cols, rows }) => void commands.ptyResize(id, cols, rows)),
   ]
-
-  // ResizeObserver is event-driven; refit at most once per frame.
-  let fitFrame = 0
-  const ro = new ResizeObserver(() => {
-    if (!fitFrame) fitFrame = requestAnimationFrame(() => ((fitFrame = 0), fit.fit()))
-  })
-  ro.observe(el)
 
   // Note: window-wide drop target; hit-test by position once there are splits (step 3).
   const unlistenDrop = await getCurrentWebview().onDragDropEvent((e) => {

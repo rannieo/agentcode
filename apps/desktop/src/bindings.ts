@@ -5,7 +5,7 @@ import type { InvokeOptions } from "@tauri-apps/api/core";
 
 /** Commands */
 export const commands = {
-	ptySpawn: (cols: number, rows: number, onData: Channel<PtyBytes>, onExit: Channel<number>, options?: InvokeOptions) => __TAURI_INVOKE<number>("pty_spawn", { cols, rows, onData, onExit }, options),
+	ptySpawn: (agent: Agent, cols: number, rows: number, onData: Channel<PtyBytes>, onExit: Channel<number>, options?: InvokeOptions) => __TAURI_INVOKE<number>("pty_spawn", { agent, cols, rows, onData, onExit }, options),
 	ptyWrite: (id: number, data: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_write", { id, data }, options),
 	/**  xterm's onBinary (legacy X10 mouse reports): bytes that aren't valid UTF-8. */
 	ptyWriteBinary: (id: number, data: number[], options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_write_binary", { id, data }, options),
@@ -14,5 +14,7 @@ export const commands = {
 };
 
 /* Types */
+export type Agent = "shell" | "claude" | "codex";
+
 /**  Raw PTY output. Sent as an ArrayBuffer, never JSON-encoded. */
 export type PtyBytes = ArrayBuffer;
