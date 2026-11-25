@@ -1,0 +1,24 @@
+@import "tailwindcss";
+
+@theme {
+  --color-bg: #111214;
+  --color-fg: #d4d4d8;
+  --color-muted: #71717a;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  background: var(--color-bg);
+  color: var(--color-fg);
+  overflow: hidden;
+}
+
+/* Perf rule 1, part 2: WebKit blinks the native caret of xterm's hidden, focused
+   textarea and repaints ~2x/s (~1% CPU in app + WebContent). Hide it. */
+.xterm .xterm-helper-textarea {
+  caret-color: transparent;
+  caret-animation: manual;
+}

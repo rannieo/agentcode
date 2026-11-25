@@ -1,0 +1,19 @@
+[package]
+name = "agentcode"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+specta = "2.0.0-rc"
+specta-typescript = "0.0.15"
+tauri-specta = { version = "2.0.0-rc.29", features = ["derive", "typescript"] }
+pty-host = { path = "../../../crates/pty-host" }
+
+[lints]
+workspace = true

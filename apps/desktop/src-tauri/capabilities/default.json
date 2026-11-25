@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Main window: core events only (drag-drop, window). No plugins, no network.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

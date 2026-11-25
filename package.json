@@ -1,0 +1,10 @@
+{
+  "name": "agentcode",
+  "private": true,
+  "packageManager": "pnpm@12.5.1",
+  "scripts": {
+    "dev": "pnpm -C apps/desktop tauri dev",
+    "build": "pnpm -C apps/desktop tauri build",
+    "check": "cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && pnpm -C apps/desktop check"
+  }
+}

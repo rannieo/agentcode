@@ -1,0 +1,13 @@
+[package]
+name = "pty-host"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+portable-pty = "0.9"
+libc = "0.2"
+thiserror = "2"
+
+[lints]
+workspace = true
