@@ -4,8 +4,13 @@
 //! session + process-group leader (pgid == pid). We only ever signal pgids we
 //! spawned. If the app dies without cleanup, closing the PTY master makes the
 //! kernel SIGHUP the session's foreground group, so children don't outlive us.
+//!
+//! Hidden sessions (perf rule 4): while a session is hidden its output goes into a
+//! bounded ring buffer instead of the sink. Showing it flushes the buffer. If the ring
+//! overflowed, an empty chunk is sent first: the UI must reset the terminal, write the
+//! retained tail, and nudge the size so the program repaints.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -20,6 +25,8 @@ use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 /// Small enough to be invisible for keystroke echo, big enough to collapse floods.
 const COALESCE_WINDOW: Duration = Duration::from_millis(4);
 const MAX_BATCH: usize = 256 * 1024;
+/// Output kept per hidden session before the oldest bytes are dropped.
+pub const RING_CAP: usize = 4 * 1024 * 1024;
 /// Grace period between SIGHUP and SIGKILL.
 const KILL_GRACE: Duration = Duration::from_secs(2);
 
@@ -47,6 +54,7 @@ pub struct SpawnOpts {
     pub program: String,
     pub args: Vec<String>,
     pub cwd: PathBuf,
+    /// The child's complete environment. Nothing is inherited from this process.
     pub env: Vec<(String, String)>,
     pub cols: u16,
     pub rows: u16,
@@ -80,8 +88,45 @@ impl ExitFlag {
     }
 }
 
+/// Where a session's output goes: straight to the sink when visible, else into the ring.
+struct Output {
+    sink: OnData,
+    visible: bool,
+    ring: VecDeque<u8>,
+    overflowed: bool,
+}
+
+impl Output {
+    fn push(&mut self, batch: Vec<u8>) {
+        if self.visible {
+            return (self.sink)(batch);
+        }
+        self.ring.extend(batch);
+        if self.ring.len() > RING_CAP {
+            let excess = self.ring.len() - RING_CAP;
+            self.ring.drain(..excess);
+            self.overflowed = true;
+        }
+    }
+
+    fn set_visible(&mut self, visible: bool) {
+        if visible && !self.visible {
+            if std::mem::take(&mut self.overflowed) {
+                (self.sink)(Vec::new()); // reset marker
+            }
+            // Replacing (not draining) frees the ring's allocation.
+            let ring = std::mem::take(&mut self.ring);
+            if !ring.is_empty() {
+                (self.sink)(ring.into());
+            }
+        }
+        self.visible = visible;
+    }
+}
+
 struct Session {
     pgid: libc::pid_t,
+    output: Arc<Mutex<Output>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     writer: Mutex<Box<dyn Write + Send>>,
     exited: Arc<ExitFlag>,
@@ -108,12 +153,7 @@ impl PtyHost {
         Self::default()
     }
 
-    pub fn spawn(
-        &self,
-        opts: SpawnOpts,
-        mut on_data: OnData,
-        on_exit: OnExit,
-    ) -> Result<SessionId> {
+    pub fn spawn(&self, opts: SpawnOpts, on_data: OnData, on_exit: OnExit) -> Result<SessionId> {
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: opts.rows,
@@ -126,11 +166,12 @@ impl PtyHost {
         let mut cmd = CommandBuilder::new(&opts.program);
         cmd.args(&opts.args);
         cmd.cwd(&opts.cwd);
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("COLORTERM", "truecolor");
+        cmd.env_clear();
         for (k, v) in &opts.env {
             cmd.env(k, v);
         }
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
 
         let mut child = pair.slave.spawn_command(cmd).map_err(pty_err)?;
         // Drop our slave fd so the reader sees EOF when the child side closes.
@@ -142,6 +183,12 @@ impl PtyHost {
         let mut reader = pair.master.try_clone_reader().map_err(pty_err)?;
         let writer = pair.master.take_writer().map_err(pty_err)?;
         let exited = Arc::new(ExitFlag::default());
+        let output = Arc::new(Mutex::new(Output {
+            sink: on_data,
+            visible: true,
+            ring: VecDeque::new(),
+            overflowed: false,
+        }));
 
         // Reader: blocking reads, bounded queue gives backpressure to the child.
         let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(64);
@@ -163,6 +210,7 @@ impl PtyHost {
 
         // Batcher: wakes only when data arrives (no polling), then coalesces briefly.
         let (flushed_tx, flushed_rx) = mpsc::channel::<()>();
+        let out = output.clone();
         thread::Builder::new()
             .name("pty-batch".into())
             .spawn(move || {
@@ -178,7 +226,7 @@ impl PtyHost {
                             }
                         }
                     }
-                    on_data(batch);
+                    out.lock().unwrap().push(batch);
                 }
                 let _ = flushed_tx.send(());
             })?;
@@ -198,6 +246,7 @@ impl PtyHost {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let session = Session {
             pgid,
+            output,
             master: Mutex::new(pair.master),
             writer: Mutex::new(writer),
             exited,
@@ -233,6 +282,12 @@ impl PtyHost {
             pixel_height: 0,
         })
         .map_err(pty_err)
+    }
+
+    /// Hidden sessions buffer output (see module docs); showing one flushes it.
+    pub fn set_visible(&self, id: SessionId, visible: bool) -> Result<()> {
+        self.get(id)?.output.lock().unwrap().set_visible(visible);
+        Ok(())
     }
 
     pub fn pid(&self, id: SessionId) -> Result<u32> {
@@ -277,13 +332,23 @@ impl PtyHost {
     }
 }
 
-/// PATH as the user's login + interactive shell builds it. Finder-launched apps
-/// inherit launchd's bare PATH, which misses Homebrew, nvm, `~/.local/bin`, etc.
-/// Returns None if the shell fails or takes longer than 5s.
-pub fn login_path(shell: &str) -> Option<String> {
-    const MARK: &str = "__AGENTCODE_PATH__";
+/// The environment a new terminal window would get: what the user's login +
+/// interactive shell exports, started from only `base` (HOME, USER, ...), so nothing
+/// from whoever launched this app leaks through: launchd's bare PATH for Finder
+/// launches, or a parent agent's session markers. Drops per-shell noise (`_`, SHLVL,
+/// PWD, OLDPWD, TERM). None if the shell fails, takes over 5s, or reports no PATH.
+pub fn login_env(shell: &str, base: &[(String, String)]) -> Option<Vec<(String, String)>> {
+    const MARK: &str = "__AGENTCODE_ENV__";
     let mut child = std::process::Command::new(shell)
-        .args(["-l", "-i", "-c", &format!("printf '{MARK}%s{MARK}' \"$PATH\"")])
+        .args([
+            "-l",
+            "-i",
+            "-c",
+            &format!("printf '{MARK}'; /usr/bin/env -0; printf '{MARK}'"),
+        ])
+        .env_clear()
+        .envs(base.iter().map(|(k, v)| (k, v)))
+        .env("TERM", "xterm-256color")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -292,9 +357,9 @@ pub fn login_path(shell: &str) -> Option<String> {
     let mut stdout = child.stdout.take()?;
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let mut s = String::new();
-        let _ = stdout.read_to_string(&mut s);
-        let _ = tx.send(s);
+        let mut b = Vec::new();
+        let _ = stdout.read_to_end(&mut b);
+        let _ = tx.send(b);
     });
     // Note: waits for EOF, so an rc file that leaves a daemon holding stdout hits the timeout.
     let out = rx.recv_timeout(Duration::from_secs(5));
@@ -302,11 +367,16 @@ pub fn login_path(shell: &str) -> Option<String> {
         let _ = child.kill();
     }
     let _ = child.wait();
-    out.ok()?
+    let out = String::from_utf8_lossy(&out.ok()?).into_owned();
+    let env: Vec<(String, String)> = out
         .split(MARK)
-        .nth(1)
-        .filter(|p| !p.is_empty())
-        .map(str::to_owned)
+        .nth(1)?
+        .split('\0')
+        .filter_map(|kv| kv.split_once('='))
+        .filter(|(k, _)| !k.is_empty() && !matches!(*k, "_" | "SHLVL" | "PWD" | "OLDPWD" | "TERM"))
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+    env.iter().any(|(k, _)| k == "PATH").then_some(env)
 }
 
 #[cfg(test)]
@@ -314,10 +384,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn login_path_reads_shell_path() {
-        let p = login_path("/bin/sh").expect("sh reports a PATH");
-        assert!(p.split(':').any(|d| d == "/usr/bin"), "{p}");
-        assert_eq!(login_path("/nonexistent/shell"), None);
+    fn login_env_comes_from_a_clean_shell() {
+        let base = vec![("HOME".to_owned(), "/tmp/agentcode-home".to_owned())];
+        let env = login_env("/bin/sh", &base).expect("sh reports an env");
+        let get = |k: &str| env.iter().find(|(x, _)| x == k).map(|(_, v)| v.as_str());
+        assert!(get("PATH").unwrap().split(':').any(|d| d == "/usr/bin"));
+        assert_eq!(get("HOME"), Some("/tmp/agentcode-home"));
+        // cargo sets CARGO_PKG_* on this test process; a clean shell must not see them.
+        assert!(!env.iter().any(|(k, _)| k.starts_with("CARGO")), "{env:?}");
+        assert_eq!(login_env("/nonexistent/shell", &base), None);
+    }
+
+    #[test]
+    fn child_env_is_exactly_opts_env() {
+        let host = PtyHost::new();
+        let mut opts = sh(r#"printf '%s|%s|%s' "${CARGO_PKG_NAME-none}" "$AC_X" "$TERM""#);
+        opts.env = vec![("AC_X".into(), "1".into())];
+        let (_, (out, exit)) = run(&host, opts);
+        exit.recv_timeout(Duration::from_secs(5)).unwrap();
+        let s = String::from_utf8_lossy(&out.lock().unwrap().0).into_owned();
+        assert!(s.contains("none|1|xterm-256color"), "{s:?}");
     }
 
     fn sh(script: &str) -> SpawnOpts {
@@ -325,7 +411,7 @@ mod tests {
             program: "/bin/sh".into(),
             args: vec!["-c".into(), script.into()],
             cwd: std::env::temp_dir(),
-            env: vec![],
+            env: std::env::vars().collect(),
             cols: 80,
             rows: 24,
         }
@@ -385,6 +471,58 @@ mod tests {
             "expected coalescing, got {} batches for 3000 writes",
             g.1
         );
+    }
+
+    /// Spawns hidden-from-the-start-ish: hides right after spawn, before the child writes.
+    fn run_hidden(host: &PtyHost, script: &str) -> (SessionId, Arc<Mutex<Vec<Vec<u8>>>>) {
+        let chunks = Arc::new(Mutex::new(Vec::new()));
+        let c = chunks.clone();
+        let (etx, erx) = mpsc::channel();
+        let id = host
+            .spawn(
+                sh(&format!("sleep 0.3; {script}")),
+                Box::new(move |b| c.lock().unwrap().push(b)),
+                Box::new(move |code| {
+                    let _ = etx.send(code);
+                }),
+            )
+            .unwrap();
+        host.set_visible(id, false).unwrap();
+        erx.recv_timeout(Duration::from_secs(20)).unwrap();
+        (id, chunks)
+    }
+
+    #[test]
+    fn hidden_output_is_held_then_flushed() {
+        let host = PtyHost::new();
+        let (id, chunks) = run_hidden(&host, "printf hidden-bytes");
+        assert!(
+            chunks.lock().unwrap().is_empty(),
+            "hidden output reached the sink"
+        );
+        host.set_visible(id, true).unwrap();
+        let all: Vec<u8> = chunks.lock().unwrap().concat();
+        assert!(String::from_utf8_lossy(&all).contains("hidden-bytes"));
+        assert!(
+            chunks.lock().unwrap().iter().all(|c| !c.is_empty()),
+            "no reset marker without overflow"
+        );
+    }
+
+    #[test]
+    fn overflow_sends_reset_marker_then_newest_tail() {
+        let host = PtyHost::new();
+        let n = RING_CAP + RING_CAP / 2;
+        let (id, chunks) = run_hidden(
+            &host,
+            &format!("head -c {n} /dev/zero | tr '\\0' x; printf END"),
+        );
+        host.set_visible(id, true).unwrap();
+        let chunks = chunks.lock().unwrap();
+        assert!(chunks[0].is_empty(), "first chunk must be the reset marker");
+        let tail: Vec<u8> = chunks[1..].concat();
+        assert_eq!(tail.len(), RING_CAP);
+        assert!(tail.ends_with(b"END"), "ring must keep the newest bytes");
     }
 
     #[test]

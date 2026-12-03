@@ -5,16 +5,75 @@ import type { InvokeOptions } from "@tauri-apps/api/core";
 
 /** Commands */
 export const commands = {
-	ptySpawn: (agent: Agent, cols: number, rows: number, onData: Channel<PtyBytes>, onExit: Channel<number>, options?: InvokeOptions) => __TAURI_INVOKE<number>("pty_spawn", { agent, cols, rows, onData, onExit }, options),
+	stateLoad: (options?: InvokeOptions) => __TAURI_INVOKE<AppState_Serialize>("state_load", undefined, options),
+	layoutSave: (layout: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("layout_save", { layout }, options),
+	projectAdd: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<Project>("project_add", { path }, options),
+	projectPick: (options?: InvokeOptions) => __TAURI_INVOKE<Project | null>("project_pick", undefined, options),
+	projectDelete: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("project_delete", { id }, options),
+	sessionCreate: (projectId: number, agent: Agent, bypass: boolean, title: string, options?: InvokeOptions) => __TAURI_INVOKE<Session_Serialize>("session_create", { projectId, agent, bypass, title }, options),
+	sessionDelete: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("session_delete", { id }, options),
+	/**  Starts (or resumes) a stored session in a new PTY. */
+	sessionStart: (sessionId: number, resume: boolean, cols: number, rows: number, onData: Channel<PtyBytes>, onExit: Channel<number>, options?: InvokeOptions) => __TAURI_INVOKE<number>("session_start", { sessionId, resume, cols, rows, onData, onExit }, options),
 	ptyWrite: (id: number, data: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_write", { id, data }, options),
 	/**  xterm's onBinary (legacy X10 mouse reports): bytes that aren't valid UTF-8. */
 	ptyWriteBinary: (id: number, data: number[], options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_write_binary", { id, data }, options),
 	ptyResize: (id: number, cols: number, rows: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_resize", { id, cols, rows }, options),
+	/**  Hidden sessions buffer output in Rust; showing one flushes it (perf rule 4). */
+	ptySetVisible: (id: number, visible: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_set_visible", { id, visible }, options),
 	ptyClose: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_close", { id }, options),
 };
 
 /* Types */
 export type Agent = "shell" | "claude" | "codex";
 
-/**  Raw PTY output. Sent as an ArrayBuffer, never JSON-encoded. */
+export type AppState = AppState_Serialize | AppState_Deserialize;
+
+export type AppState_Deserialize = {
+	projects: Project[],
+	sessions: Session_Deserialize[],
+	/**  Opaque UI layout JSON, owned by the frontend. */
+	layout?: string | null,
+};
+
+export type AppState_Serialize = {
+	projects: Project[],
+	sessions: Session_Serialize[],
+	/**  Opaque UI layout JSON, owned by the frontend. */
+	layout: string | null,
+};
+
+export type Project = {
+	id: number,
+	path: string,
+	name: string,
+};
+
+/**
+ *  Raw PTY output. Sent as an ArrayBuffer, never JSON-encoded.
+ *  An empty buffer is the pty-host reset marker (hidden session overflowed).
+ */
 export type PtyBytes = ArrayBuffer;
+
+export type Session = Session_Serialize | Session_Deserialize;
+
+export type Session_Deserialize = {
+	id: number,
+	project_id: number,
+	agent: Agent,
+	/**  The CLI's own session id (claude: assigned by us; codex: bound by the observer). */
+	agent_session_id?: string | null,
+	title: string,
+	cwd: string,
+	bypass: boolean,
+};
+
+export type Session_Serialize = {
+	id: number,
+	project_id: number,
+	agent: Agent,
+	/**  The CLI's own session id (claude: assigned by us; codex: bound by the observer). */
+	agent_session_id: string | null,
+	title: string,
+	cwd: string,
+	bypass: boolean,
+};

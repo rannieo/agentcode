@@ -1,30 +1,47 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import TerminalPane from './components/TerminalPane.vue'
-import type { Agent } from './bindings.ts'
+import { onMounted } from 'vue'
+import { listen } from '@tauri-apps/api/event'
+import { getCurrentWebview } from '@tauri-apps/api/webview'
+import ProjectSidebar from './components/ProjectSidebar.vue'
+import SessionPane from './components/SessionPane.vue'
+import NewSession from './components/NewSession.vue'
+import { addProject, app, closeFocused, load, openPanel, pastePaths, showIndex, split } from './lib/app.ts'
 
-// Note: throwaway switcher; the sidebar + new-session flow replaces it in step 3.
-const agents: Agent[] = ['shell', 'claude', 'codex']
-const agent = ref<Agent>('shell')
+/** Native menu items (src-tauri/src/menu.rs) arrive here by id. */
+function onMenu(id: string) {
+  if (id === 'new-session') openPanel()
+  else if (id === 'add-project') void addProject()
+  else if (id === 'close-session') void closeFocused()
+  else if (id === 'split-right') void split('row')
+  else if (id === 'split-down') void split('col')
+  else if (id.startsWith('session-')) showIndex(Number(id.slice('session-'.length)))
+}
+
+onMounted(async () => {
+  await load()
+  await listen<string>('menu', (e) => onMenu(e.payload))
+  // One window-wide drop target, hit-tested: folders on the sidebar become projects,
+  // anything on a pane is pasted as quoted paths into that pane's session.
+  await getCurrentWebview().onDragDropEvent((e) => {
+    if (e.payload.type !== 'drop' || !e.payload.paths.length) return
+    const { x, y } = e.payload.position
+    const el = document.elementFromPoint(x / devicePixelRatio, y / devicePixelRatio)
+    if (el?.closest('[data-drop="sidebar"]')) {
+      for (const p of e.payload.paths) void addProject(p)
+      return
+    }
+    const pane = el?.closest('[data-pane-root]')?.getAttribute('data-pane-root')
+    if (pane != null) pastePaths(Number(pane), e.payload.paths)
+  })
+})
 </script>
 
 <template>
-  <main class="flex h-full flex-col">
-    <nav class="flex gap-1 px-2 pt-2 text-xs">
-      <!-- mousedown.prevent keeps focus in the terminal -->
-      <button
-        v-for="a in agents"
-        :key="a"
-        class="rounded px-2 py-1"
-        :class="a === agent ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-500 hover:text-zinc-300'"
-        @mousedown.prevent
-        @click="agent = a"
-      >
-        {{ a }}
-      </button>
-    </nav>
-    <div class="min-h-0 flex-1 p-2">
-      <TerminalPane :key="agent" :agent="agent" />
-    </div>
-  </main>
+  <div class="flex h-full">
+    <ProjectSidebar />
+    <main class="relative flex min-w-0 flex-1" :class="app.layout.dir === 'col' ? 'flex-col' : 'flex-row'">
+      <SessionPane v-for="(_, i) in app.layout.panes" :key="i" :index="i" />
+      <NewSession v-if="app.panel" />
+    </main>
+  </div>
 </template>
