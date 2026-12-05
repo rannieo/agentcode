@@ -1,10 +1,13 @@
 import { nextTick, reactive, watch } from 'vue'
 import { listen } from '@tauri-apps/api/event'
-import { commands, type Agent, type AgentConfig, type Project, type Session_Serialize as Session } from '../bindings.ts'
+import { commands, type Agent, type AgentConfig, type Cleanup, type Project, type Session_Serialize as Session } from '../bindings.ts'
 import { TermView, shellQuote } from './terminal.ts'
 
-export type { Agent, AgentConfig, Project, Session }
-type Layout = { panes: (number | null)[]; dir: 'row' | 'col'; focus: number }
+export type { Agent, AgentConfig, Cleanup, Project, Session }
+/** Right panel (⌘\\): follows the focused pane. */
+export type Side = { open: boolean; tab: 'changes' | 'activity'; width: number }
+type Layout = { panes: (number | null)[]; dir: 'row' | 'col'; focus: number; side: Side }
+const defaultSide = (): Side => ({ open: false, tab: 'changes', width: 440 })
 /** What the agent is doing, from the step 4 observer (src-tauri/src/observer.rs). */
 export type Activity = 'working' | 'needs' | 'done' | 'idle'
 
@@ -17,7 +20,7 @@ export const app = reactive({
   /** Sessions with a terminal this run. Absent = not started since launch (placeholder). */
   status: {} as Record<number, 'running' | 'exited'>,
   activity: {} as Record<number, Activity>,
-  layout: { panes: [null], dir: 'row', focus: 0 } as Layout,
+  layout: { panes: [null], dir: 'row', focus: 0, side: defaultSide() } as Layout,
   /** New-session panel; projectId preselects a project, skipProject jumps to the agent step. */
   panel: null as null | { projectId: number | null; skipProject: boolean },
   error: '',
@@ -144,21 +147,43 @@ export async function closePanel() {
   await focusPane(app.layout.focus)
 }
 
-export async function newSession(projectId: number, agent: Agent, bypass: boolean) {
+/** Panel watch start/stop calls run one at a time, in the order the UI made them. */
+let queue: Promise<unknown> = Promise.resolve()
+export function serial<T>(f: () => Promise<T>): Promise<T> {
+  const p = queue.then(f)
+  queue = p.catch(() => {})
+  return p
+}
+
+/** The session in the focused pane, if any. */
+export const focusedSession = () => app.layout.panes[app.layout.focus] ?? null
+
+export function toggleSide() {
+  app.layout.side.open = !app.layout.side.open
+}
+
+/** `branch`: a new worktree on that branch. Returns git's error, if any, for the panel to show. */
+export async function newSession(projectId: number, agent: Agent, bypass: boolean, branch: string | null): Promise<string | null> {
   const when = new Date().toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
-  const s = await guard(() => commands.sessionCreate(projectId, agent, bypass, `${agentName[agent]} · ${when}`))
-  if (!s) return
+  let s: Session
+  try {
+    s = await commands.sessionCreate(projectId, agent, bypass, `${agentName[agent]} · ${when}`, branch)
+  } catch (e) {
+    return String(e)
+  }
   app.sessions.unshift(s)
   app.panel = null
   app.layout.panes[app.layout.focus] = s.id
   await nextTick()
   sync()
   await start(s.id, false)
+  return null
 }
 
-export async function deleteSession(id: number) {
-  if (!(await guard(async () => (await commands.sessionDelete(id), true)))) return
+/** The terminal goes first, so nothing is still writing into a worktree being removed. */
+export async function deleteSession(id: number, cleanup: Cleanup = 'keep', force = false) {
   dropView(id)
+  if (!(await guard(async () => (await commands.sessionDelete(id, cleanup, force), true)))) return
   const i = app.layout.panes.indexOf(id)
   if (i >= 0) vacate(i)
   app.sessions = app.sessions.filter((s) => s.id !== id)
@@ -186,10 +211,10 @@ export async function setConfig(c: AgentConfig, name: string) {
   })
 }
 
-export async function deleteProject(id: number) {
-  if (!(await guard(async () => (await commands.projectDelete(id), true)))) return
+export async function deleteProject(id: number, cleanup: Cleanup = 'keep', force = false) {
+  for (const s of app.sessions.filter((s) => s.project_id === id)) dropView(s.id)
+  if (!(await guard(async () => (await commands.projectDelete(id, cleanup, force), true)))) return
   for (const s of app.sessions.filter((s) => s.project_id === id)) {
-    dropView(s.id)
     const i = app.layout.panes.indexOf(s.id)
     if (i >= 0) vacate(i)
   }
@@ -223,7 +248,17 @@ export async function load() {
     const known = new Set(st.sessions.map((s) => s.id))
     if (saved?.panes?.length) {
       const panes = saved.panes.slice(0, 2).map((id) => (id !== null && known.has(id) ? id : null))
-      app.layout = { panes, dir: saved.dir === 'col' ? 'col' : 'row', focus: Math.min(saved.focus | 0, panes.length - 1) }
+      const side = saved.side
+      app.layout = {
+        panes,
+        dir: saved.dir === 'col' ? 'col' : 'row',
+        focus: Math.min(saved.focus | 0, panes.length - 1),
+        side: {
+          open: side?.open === true,
+          tab: side?.tab === 'activity' ? 'activity' : 'changes',
+          width: Math.min(Math.max(Number(side?.width) || 440, 280), 1200),
+        },
+      }
     }
   } catch {
     // Corrupt layout: keep the default single empty pane.

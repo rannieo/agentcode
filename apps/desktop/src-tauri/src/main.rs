@@ -1,6 +1,8 @@
 mod commands;
 mod menu;
 mod observer;
+mod panel;
+mod tail;
 
 use std::time::Duration;
 
@@ -18,9 +20,16 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             project_add,
             project_pick,
             project_delete,
+            project_is_repo,
+            project_losses,
             config_set,
             session_create,
             session_delete,
+            session_losses,
+            diff_files,
+            diff_file,
+            diff_watch,
+            activity_watch,
             session_start,
             pty_write,
             pty_write_binary,
@@ -63,6 +72,7 @@ fn main() {
             std::fs::create_dir_all(&dir)?;
             app.manage(store::Store::open(&dir.join("agentcode.db"))?);
             app.manage(observer::Observer::start(app.handle(), &dir)?);
+            app.manage(panel::Panel::start(app.handle())?);
             Ok(())
         })
         // Red close button hides the window; sessions keep running. Only Cmd+Q quits.

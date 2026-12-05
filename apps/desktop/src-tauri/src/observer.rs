@@ -14,6 +14,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::tail::Tail;
 use notify::Watcher;
 use pty_host::{PtyHost, SessionId as PtyId};
 use serde_json::{Value, json};
@@ -213,7 +214,7 @@ pub struct Observer<R: Runtime = Wry> {
     /// file's writes only when the file is closed (Codex keeps it open), so:
     dirs: Mutex<Watching<notify::RecommendedWatcher>>,
     /// kqueue on each followed rollout file: every append.
-    files: tail::Tail,
+    files: Tail,
 }
 
 impl<R: Runtime> Observer<R> {
@@ -229,7 +230,7 @@ impl<R: Runtime> Observer<R> {
             .name("observer-sock".into())
             .spawn(move || serve(handle, listener))?;
         let handle = app.clone();
-        let files = tail::Tail::start(move |path| {
+        let files = Tail::start(move |path| {
             handle.state::<Observer<R>>().rollout_changed(path);
         })?;
         let handle = app.clone();
@@ -567,7 +568,7 @@ fn is_rollout(p: &Path) -> bool {
 }
 
 /// `<home>/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`
-fn find_rollout(home: &Path, id: &str) -> Option<PathBuf> {
+pub(crate) fn find_rollout(home: &Path, id: &str) -> Option<PathBuf> {
     let suffix = format!("-{id}.jsonl");
     let dirs = |p: &Path| -> Vec<PathBuf> {
         std::fs::read_dir(p)
@@ -601,7 +602,7 @@ fn read_meta(path: &Path) -> Option<(String, String)> {
 }
 
 /// Complete lines appended since `offset`; a partly written last line waits for next time.
-fn read_lines(path: &Path, offset: &mut u64) -> Vec<String> {
+pub(crate) fn read_lines(path: &Path, offset: &mut u64) -> Vec<String> {
     let Ok(mut f) = File::open(path) else {
         return Vec::new();
     };
@@ -621,120 +622,6 @@ fn read_lines(path: &Path, offset: &mut u64) -> Vec<String> {
         .lines()
         .map(str::to_owned)
         .collect()
-}
-
-/// kqueue, used directly: notify can't run FSEvents and kqueue side by side.
-mod tail {
-    use std::collections::HashMap;
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::io::RawFd;
-    use std::path::{Path, PathBuf};
-    use std::sync::{Arc, Mutex};
-
-    pub struct Tail {
-        kq: RawFd,
-        files: Arc<Mutex<HashMap<RawFd, PathBuf>>>,
-    }
-
-    impl Tail {
-        /// `on_write` runs on the tail thread for every write to a followed file.
-        pub fn start(on_write: impl Fn(&Path) + Send + 'static) -> std::io::Result<Self> {
-            // SAFETY: plain syscall.
-            let kq = unsafe { libc::kqueue() };
-            if kq < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            let files: Arc<Mutex<HashMap<RawFd, PathBuf>>> = Arc::default();
-            let map = files.clone();
-            std::thread::Builder::new()
-                .name("observer-tail".into())
-                .spawn(move || {
-                    // SAFETY: zeroed kevent is a valid out-buffer.
-                    let mut evs: [libc::kevent; 16] = unsafe { std::mem::zeroed() };
-                    loop {
-                        // SAFETY: kq is ours; evs outlives the call. Blocks until a write.
-                        let n = unsafe {
-                            libc::kevent(
-                                kq,
-                                std::ptr::null(),
-                                0,
-                                evs.as_mut_ptr(),
-                                16,
-                                std::ptr::null(),
-                            )
-                        };
-                        if n < 0 {
-                            if std::io::Error::last_os_error().kind()
-                                == std::io::ErrorKind::Interrupted
-                            {
-                                continue;
-                            }
-                            return;
-                        }
-                        for ev in &evs[..n as usize] {
-                            let path = map.lock().unwrap().get(&(ev.ident as RawFd)).cloned();
-                            if let Some(p) = path {
-                                on_write(&p);
-                            }
-                        }
-                    }
-                })?;
-            Ok(Self { kq, files })
-        }
-
-        pub fn follow(&self, path: &Path) {
-            let mut files = self.files.lock().unwrap();
-            if files.values().any(|p| p == path) {
-                return;
-            }
-            let Ok(c) = CString::new(path.as_os_str().as_bytes()) else {
-                return;
-            };
-            // SAFETY: valid C string; O_EVTONLY only watches, never blocks unmounts.
-            let fd = unsafe { libc::open(c.as_ptr(), libc::O_EVTONLY) };
-            if fd < 0 {
-                return;
-            }
-            let change = libc::kevent {
-                ident: fd as usize,
-                filter: libc::EVFILT_VNODE,
-                flags: libc::EV_ADD | libc::EV_CLEAR,
-                fflags: libc::NOTE_WRITE | libc::NOTE_EXTEND,
-                data: 0,
-                udata: std::ptr::null_mut(),
-            };
-            // SAFETY: registering one change; returns at once (no wait on the tail thread).
-            let ok = unsafe {
-                libc::kevent(
-                    self.kq,
-                    &change,
-                    1,
-                    std::ptr::null_mut(),
-                    0,
-                    std::ptr::null(),
-                )
-            } == 0;
-            if ok {
-                files.insert(fd, path.into());
-            } else {
-                // SAFETY: our fd.
-                unsafe { libc::close(fd) };
-            }
-        }
-
-        /// Closing the descriptor removes its kqueue registration.
-        pub fn unfollow(&self, path: &Path) {
-            self.files.lock().unwrap().retain(|fd, p| {
-                let keep = p != path;
-                if !keep {
-                    // SAFETY: our fd.
-                    unsafe { libc::close(*fd) };
-                }
-                keep
-            });
-        }
-    }
 }
 
 /// Bring AgentCode forward on a session (notification click).
@@ -1062,6 +949,8 @@ mod tests {
         let project = store.add_project(root.to_str().unwrap()).unwrap();
         let s = store
             .create_session(store::NewSession {
+                branch: None,
+                base: None,
                 project_id: project.id,
                 agent: store::Agent::Codex,
                 agent_session_id: None,

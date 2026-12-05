@@ -11,11 +11,30 @@ export const commands = {
 	layoutSave: (layout: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("layout_save", { layout }, options),
 	projectAdd: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<Project>("project_add", { path }, options),
 	projectPick: (options?: InvokeOptions) => __TAURI_INVOKE<Project | null>("project_pick", undefined, options),
-	projectDelete: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("project_delete", { id }, options),
+	projectDelete: (id: number, cleanup: Cleanup, force: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("project_delete", { id, cleanup, force }, options),
+	/**  Offer "new worktree" only in git repos. Looks for `.git` the way git does; no process. */
+	projectIsRepo: (projectId: number, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("project_is_repo", { projectId }, options),
+	/**  The same, summed over a project's sessions. */
+	projectLosses: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<Losses>("project_losses", { id }, options),
 	/**  Choose the config folder new sessions of this agent use (existing sessions keep theirs). */
 	configSet: (agent: Agent, name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("config_set", { agent, name }, options),
-	sessionCreate: (projectId: number, agent: Agent, bypass: boolean, title: string, options?: InvokeOptions) => __TAURI_INVOKE<Session_Serialize>("session_create", { projectId, agent, bypass, title }, options),
-	sessionDelete: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("session_delete", { id }, options),
+	/**
+	 *  `branch`: run in a new worktree on this new branch, based on the project folder's
+	 *  current commit. None: run in the project folder itself.
+	 */
+	sessionCreate: (projectId: number, agent: Agent, bypass: boolean, title: string, branch: string | null, options?: InvokeOptions) => __TAURI_INVOKE<Session_Serialize>("session_create", { projectId, agent, bypass, title, branch }, options),
+	sessionDelete: (id: number, cleanup: Cleanup, force: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("session_delete", { id, cleanup, force }, options),
+	/**  What deleting this session's worktree and branch would lose (zeros without a worktree). */
+	sessionLosses: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<Losses>("session_losses", { id }, options),
+	diffFiles: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<FileChange_Serialize[]>("diff_files", { id }, options),
+	diffFile: (id: number, path: string, untracked: boolean, options?: InvokeOptions) => __TAURI_INVOKE<string>("diff_file", { id, path, untracked }, options),
+	/**  Refresh signals (`diff-changed`) for the session the Changes tab shows, while `on`. */
+	diffWatch: (id: number, on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("diff_watch", { id, on }, options),
+	/**
+	 *  While `on`: tool calls so far for the session the Activity tab shows, then `activity`
+	 *  events as the CLI appends. None: stopped, or no transcript yet (ask again later).
+	 */
+	activityWatch: (id: number, on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ToolEvent_Serialize[] | null>("activity_watch", { id, on }, options),
 	/**  Starts (or resumes) a stored session in a new PTY. */
 	sessionStart: (sessionId: number, resume: boolean, cols: number, rows: number, onData: Channel<PtyBytes>, onExit: Channel<number>, options?: InvokeOptions) => __TAURI_INVOKE<number>("session_start", { sessionId, resume, cols, rows, onData, onExit }, options),
 	ptyWrite: (id: number, data: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_write", { id, data }, options),
@@ -55,6 +74,39 @@ export type AppState_Serialize = {
 	layout: string | null,
 };
 
+/**  What to remove along with a session that has its own worktree. Keep is the default. */
+export type Cleanup = "keep" | "worktree" | "both";
+
+export type FileChange = FileChange_Serialize | FileChange_Deserialize;
+
+export type FileChange_Deserialize = {
+	/**  Relative to the repository's top folder. */
+	path: string,
+	/**  git's letter (A, M, D, T), or `?` for a new untracked file. */
+	status: string,
+	/**  None for binary files. */
+	added?: number | null,
+	removed?: number | null,
+};
+
+export type FileChange_Serialize = {
+	/**  Relative to the repository's top folder. */
+	path: string,
+	/**  git's letter (A, M, D, T), or `?` for a new untracked file. */
+	status: string,
+	/**  None for binary files. */
+	added: number | null,
+	removed: number | null,
+};
+
+/**  What deleting a worktree session would lose. */
+export type Losses = {
+	/**  Changed or new files in the worktree (ignored files don't count). */
+	uncommitted: number,
+	/**  Commits that exist only on this branch. */
+	unmerged: number,
+};
+
 export type Project = {
 	id: number,
 	path: string,
@@ -84,6 +136,13 @@ export type Session_Deserialize = {
 	title: string,
 	cwd: string,
 	bypass: boolean,
+	/**
+	 *  The session's own branch when it runs in a worktree AgentCode created (then `cwd` is
+	 *  inside that worktree). None: the project's current checkout.
+	 */
+	branch?: string | null,
+	/**  The commit the worktree started from; the diff panel compares against it. */
+	base?: string | null,
 };
 
 export type Session_Serialize = {
@@ -101,4 +160,47 @@ export type Session_Serialize = {
 	title: string,
 	cwd: string,
 	bypass: boolean,
+	/**
+	 *  The session's own branch when it runs in a worktree AgentCode created (then `cwd` is
+	 *  inside that worktree). None: the project's current checkout.
+	 */
+	branch: string | null,
+	/**  The commit the worktree started from; the diff panel compares against it. */
+	base: string | null,
+};
+
+/**
+ *  One tool call, as the CLI recorded it. A call arrives as a start event (`tool` set) and
+ *  later a finish event (`ok` set) with the same id.
+ */
+export type ToolEvent = ToolEvent_Serialize | ToolEvent_Deserialize;
+
+/**
+ *  One tool call, as the CLI recorded it. A call arrives as a start event (`tool` set) and
+ *  later a finish event (`ok` set) with the same id.
+ */
+export type ToolEvent_Deserialize = {
+	id: string,
+	tool?: string | null,
+	/**  A file path or the first line of a command, cut short. */
+	target?: string | null,
+	/**  RFC 3339, from the CLI. */
+	at: string,
+	/**  false: the tool reported an error. */
+	ok?: boolean | null,
+};
+
+/**
+ *  One tool call, as the CLI recorded it. A call arrives as a start event (`tool` set) and
+ *  later a finish event (`ok` set) with the same id.
+ */
+export type ToolEvent_Serialize = {
+	id: string,
+	tool: string | null,
+	/**  A file path or the first line of a command, cut short. */
+	target: string | null,
+	/**  RFC 3339, from the CLI. */
+	at: string,
+	/**  false: the tool reported an error. */
+	ok: boolean | null,
 };

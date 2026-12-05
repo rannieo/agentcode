@@ -1,6 +1,21 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { addProject, agentName, app, deleteProject, deleteSession, openPanel, orderedSessions, setConfig, show, type AgentConfig } from '../lib/app.ts'
+import { commands, type Losses } from '../bindings.ts'
+import {
+  addProject,
+  agentName,
+  app,
+  deleteProject,
+  deleteSession,
+  focusPane,
+  openPanel,
+  orderedSessions,
+  setConfig,
+  show,
+  type AgentConfig,
+  type Cleanup,
+} from '../lib/app.ts'
+import DeleteChoice from './DeleteChoice.vue'
 
 const glyph = { claude: '✳', codex: '◎', shell: '$' } as const
 const activityLabel = { working: 'Working', needs: 'Needs you', done: 'Done', idle: 'Interrupted' } as const
@@ -33,6 +48,34 @@ function confirmThen(key: string, action: () => void) {
     armed.value = null
     action()
   } else armed.value = key
+}
+
+// Sessions with their own worktree ask what to remove (DeleteChoice); the rest just go.
+type Choice = { kind: 's' | 'p'; id: number; losses: Losses | null; error: string }
+const choice = ref<Choice | null>(null)
+const hasWorktrees = (projectId: number) => app.sessions.some((s) => s.project_id === projectId && s.branch)
+
+async function openChoice(kind: Choice['kind'], id: number) {
+  const c: Choice = { kind, id, losses: null, error: '' }
+  choice.value = c
+  try {
+    const losses = await (kind === 's' ? commands.sessionLosses(id) : commands.projectLosses(id))
+    if (choice.value?.kind === kind && choice.value.id === id) choice.value.losses = losses
+  } catch (e) {
+    if (choice.value?.kind === kind && choice.value.id === id) choice.value.error = String(e)
+  }
+}
+
+function closeChoice() {
+  choice.value = null
+  void focusPane(app.layout.focus)
+}
+
+function pick(cleanup: Cleanup, force: boolean) {
+  const c = choice.value
+  closeChoice()
+  if (c?.kind === 's') void deleteSession(c.id, cleanup, force)
+  else if (c) void deleteProject(c.id, cleanup, force)
 }
 
 /** Cmd+N hint for the first nine sessions in sidebar order. */
@@ -76,16 +119,24 @@ const shown = computed(() => new Set(app.layout.panes))
             :class="armed === `p${p.id}` ? 'text-red-400' : 'opacity-0 group-hover:opacity-100'"
             title="Remove project and its sessions from AgentCode"
             @mousedown.prevent
-            @click="confirmThen(`p${p.id}`, () => deleteProject(p.id))"
+            @click="confirmThen(`p${p.id}`, () => (hasWorktrees(p.id) ? openChoice('p', p.id) : deleteProject(p.id)))"
           >
             {{ armed === `p${p.id}` ? 'remove?' : '×' }}
           </button>
         </div>
 
+        <DeleteChoice
+          v-if="choice?.kind === 'p' && choice.id === p.id"
+          :what="`${p.name} and its sessions`"
+          :losses="choice.losses"
+          :error="choice.error"
+          @pick="pick"
+          @cancel="closeChoice"
+        />
+
         <!-- Note: content-visibility skips off-screen rows natively; real virtualization if lists get huge. -->
+        <template v-for="s in app.sessions.filter((x) => x.project_id === p.id)" :key="s.id">
         <div
-          v-for="s in app.sessions.filter((x) => x.project_id === p.id)"
-          :key="s.id"
           class="group flex cursor-default items-center gap-2 py-1 pr-2 pl-4 [contain-intrinsic-size:auto_28px] [content-visibility:auto]"
           :class="shown.has(s.id) ? 'bg-zinc-800/70 text-zinc-100' : 'text-zinc-400 hover:bg-zinc-900'"
           @mousedown.prevent
@@ -97,6 +148,7 @@ const shown = computed(() => new Set(app.layout.panes))
             <p class="flex flex-wrap items-baseline gap-x-1.5 text-[11px] leading-4 text-zinc-400">
               <span :class="label(s.id) === 'Needs you' ? 'font-medium text-amber-300' : ''">{{ label(s.id) }}</span>
               <span v-if="s.bypass" class="text-amber-300" title="This session is configured to start with permission bypass">Bypass enabled</span>
+              <span v-if="s.branch" class="max-w-full truncate text-zinc-500" :title="`Worktree: ${s.cwd}`">⎇ {{ s.branch }}</span>
             </p>
           </div>
           <span class="ml-auto shrink-0 text-[10px] text-zinc-600 group-hover:hidden">{{ shortcut.get(s.id) ? `⌘${shortcut.get(s.id)}` : '' }}</span>
@@ -104,11 +156,20 @@ const shown = computed(() => new Set(app.layout.panes))
             class="shrink-0 rounded px-1 text-xs hover:bg-zinc-700"
             :class="armed === `s${s.id}` ? 'text-red-400' : 'hidden group-hover:block'"
             title="Delete session"
-            @click.stop="confirmThen(`s${s.id}`, () => deleteSession(s.id))"
+            @click.stop="confirmThen(`s${s.id}`, () => (s.branch ? openChoice('s', s.id) : deleteSession(s.id)))"
           >
             {{ armed === `s${s.id}` ? 'delete?' : '×' }}
           </button>
         </div>
+        <DeleteChoice
+          v-if="choice?.kind === 's' && choice.id === s.id"
+          :what="s.title"
+          :losses="choice.losses"
+          :error="choice.error"
+          @pick="pick"
+          @cancel="closeChoice"
+        />
+        </template>
       </section>
     </div>
 

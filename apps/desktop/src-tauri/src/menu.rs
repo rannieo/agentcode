@@ -45,13 +45,20 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &format!("CmdOrCtrl+{n}"),
         )?);
     }
+    let view = SubmenuBuilder::new(app, "View")
+        .item(&item(
+            "toggle-panel",
+            "Changes and Activity",
+            "CmdOrCtrl+Backslash",
+        )?)
+        .build()?;
     let window = SubmenuBuilder::new(app, "Window")
         .minimize()
         .fullscreen()
         .build()?;
 
     MenuBuilder::new(app)
-        .items(&[&app_menu, &edit, &session.build()?, &window])
+        .items(&[&app_menu, &edit, &session.build()?, &view, &window])
         .build()
 }
 

@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { commands } from '../bindings.ts'
 import { addProject, agentName, app, closePanel, newSession, type Agent } from '../lib/app.ts'
 
-// Keyboard-first: Cmd+T, Enter (project), Enter (agent) starts Claude in the current project.
+// Keyboard-first: Cmd+T, Enter (project), Enter (agent), Enter (branch) starts Claude in a
+// new worktree of the current project.
 const panel = app.panel!
-const step = ref<'project' | 'agent'>(panel.skipProject && panel.projectId !== null ? 'agent' : 'project')
+const step = ref<'project' | 'agent' | 'branch'>(panel.skipProject && panel.projectId !== null ? 'agent' : 'project')
 const filter = ref('')
 const projectId = ref(panel.projectId)
 const agents: Agent[] = ['claude', 'codex', 'shell']
@@ -13,8 +15,22 @@ const agent = ref<Agent>('claude')
 const bypass = ref(true)
 watch(agent, (a) => (bypass.value = a === 'claude'))
 
+// New worktree is the default in git repos; other folders skip it.
+const isRepo = ref(false)
+const worktree = ref(true)
+watch(
+  () => projectId.value,
+  async (id) => (isRepo.value = id !== null && (await commands.projectIsRepo(id).catch(() => false))),
+  { immediate: true },
+)
+const useWorktree = computed(() => isRepo.value && worktree.value)
+const branch = ref('')
+const error = ref('')
+const busy = ref(false)
+
 const filterInput = useTemplateRef<HTMLInputElement>('filterInput')
 const agentBox = useTemplateRef<HTMLDivElement>('agentBox')
+const branchInput = useTemplateRef<HTMLInputElement>('branchInput')
 
 const matches = computed(() => {
   const f = filter.value.toLowerCase()
@@ -27,7 +43,8 @@ const projectName = computed(() => app.projects.find((p) => p.id === projectId.v
 async function focusStep() {
   await nextTick()
   if (step.value === 'project') filterInput.value?.focus()
-  else agentBox.value?.focus()
+  else if (step.value === 'agent') agentBox.value?.focus()
+  else branchInput.value?.select() // type to replace the suggestion
 }
 onMounted(focusStep)
 watch(step, focusStep)
@@ -56,6 +73,8 @@ function onAgentKey(e: KeyboardEvent) {
   else if (key === 'x') agent.value = 'codex'
   else if (key === 's') agent.value = 'shell'
   else if (key === 'b' && agent.value !== 'shell') bypass.value = !bypass.value
+  else if (key === 'w' && isRepo.value) worktree.value = !worktree.value
+  else if (e.key === 'Enter' && useWorktree.value) toBranch()
   else if (e.key === 'Enter') void submit()
   else if (e.key === 'Escape') void closePanel()
   else if (e.key === 'Backspace' && !panel.skipProject) step.value = 'project'
@@ -63,8 +82,28 @@ function onAgentKey(e: KeyboardEvent) {
   e.preventDefault()
 }
 
+function toBranch() {
+  const d = new Date()
+  const two = (n: number) => String(n).padStart(2, '0')
+  branch.value = `agentcode/${agent.value}-${two(d.getMonth() + 1)}${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}`
+  error.value = ''
+  step.value = 'branch'
+}
+
+function onBranchKey(e: KeyboardEvent) {
+  if (e.key === 'Enter') void submit()
+  else if (e.key === 'Escape') void closePanel()
+  else return
+  e.preventDefault()
+}
+
 async function submit() {
-  if (projectId.value !== null) await newSession(projectId.value, agent.value, bypass.value && agent.value !== 'shell')
+  if (projectId.value === null || busy.value) return
+  busy.value = true
+  const name = step.value === 'branch' ? branch.value.trim() : null
+  error.value = (await newSession(projectId.value, agent.value, bypass.value && agent.value !== 'shell', name)) ?? ''
+  busy.value = false
+  if (error.value) await focusStep()
 }
 </script>
 
@@ -101,7 +140,7 @@ async function submit() {
       </ul>
     </div>
 
-    <div v-else ref="agentBox" tabindex="0" class="p-3 outline-none" @keydown="onAgentKey">
+    <div v-else-if="step === 'agent'" ref="agentBox" tabindex="0" class="p-3 outline-none" @keydown="onAgentKey">
       <p class="mb-2 text-xs text-zinc-500">New session in <span class="text-zinc-300">{{ projectName }}</span></p>
       <div class="flex gap-2">
         <button
@@ -118,7 +157,33 @@ async function submit() {
         <input type="checkbox" :checked="bypass" class="accent-red-500" tabindex="-1" @click.prevent />
         Start in permission bypass <span class="text-zinc-600">B</span>
       </label>
-      <p class="mt-3 text-xs text-zinc-500">Enter start · Esc cancel<template v-if="!panel.skipProject"> · ⌫ back</template></p>
+      <label v-if="isRepo" class="mt-2 flex items-center gap-2 text-xs text-zinc-400" @mousedown.prevent="worktree = !worktree">
+        <input type="checkbox" :checked="worktree" tabindex="-1" @click.prevent />
+        New worktree and branch <span class="text-zinc-600">W</span>
+      </label>
+      <p v-if="error" class="mt-2 text-xs break-words text-red-400">{{ error }}</p>
+      <p class="mt-3 text-xs text-zinc-500">
+        Enter {{ useWorktree ? 'next' : 'start' }} · Esc cancel<template v-if="!panel.skipProject"> · ⌫ back</template>
+      </p>
+    </div>
+
+    <div v-else class="p-3">
+      <p class="mb-2 text-xs text-zinc-500">
+        {{ agentName[agent] }} in <span class="text-zinc-300">{{ projectName }}</span>, new worktree on branch
+      </p>
+      <input
+        ref="branchInput"
+        v-model="branch"
+        class="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1 font-mono text-[13px] outline-none focus:border-zinc-500"
+        spellcheck="false"
+        autocapitalize="off"
+        autocomplete="off"
+        :disabled="busy"
+        @keydown="onBranchKey"
+        @input="error = ''"
+      />
+      <p v-if="error" class="mt-2 text-xs break-words text-red-400">{{ error }}</p>
+      <p class="mt-3 text-xs text-zinc-500">{{ busy ? 'Creating worktree…' : 'Enter start · Esc cancel' }}</p>
     </div>
   </div>
 </template>

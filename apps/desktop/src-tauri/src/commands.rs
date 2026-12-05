@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use crate::observer::{self, CodexSpec, Observer};
+use crate::panel::{Panel, ToolEvent};
+use git_ops::{FileChange, Git, Losses};
 use pty_host::{Alert, PtyHost, SessionId as PtyId, SpawnOpts};
 use store::{Agent, NewSession, Project, Session, Store};
 use tauri::ipc::{Channel, InvokeResponseBody, IpcResponse};
@@ -116,16 +118,16 @@ fn uuid_v4() -> std::io::Result<String> {
     ))
 }
 
-/// Has claude written a transcript for this session id? Read-only lookup in the CLI's
-/// own data dir; decides `--resume <id>` vs starting fresh with `--session-id <id>`.
-fn claude_transcript_exists(config: &Path, id: &str) -> bool {
-    let dir = config.join("projects");
+/// Claude's transcript for this session id, if it has written one. Read-only lookup in the
+/// CLI's own data dir; decides `--resume <id>` vs starting fresh with `--session-id <id>`.
+fn claude_transcript(config: &Path, id: &str) -> Option<PathBuf> {
     let file = format!("{id}.jsonl");
-    std::fs::read_dir(dir)
+    std::fs::read_dir(config.join("projects"))
         .into_iter()
         .flatten()
         .flatten()
-        .any(|e| e.path().join(&file).is_file())
+        .map(|e| e.path().join(&file))
+        .find(|p| p.is_file())
 }
 
 /// Where an agent keeps its config, history and login: the default folder under HOME
@@ -232,7 +234,7 @@ fn command_for(
                 "--allow-dangerously-skip-permissions".into()
             });
             if let Some(id) = &s.agent_session_id {
-                let flag = if claude_transcript_exists(config, id) {
+                let flag = if claude_transcript(config, id).is_some() {
                     "--resume"
                 } else {
                     "--session-id"
@@ -357,13 +359,143 @@ pub fn config_set(store: State<'_, Store>, agent: Agent, name: String) -> CmdRes
     store.kv_set(&config_key(agent), &name).map_err(err)
 }
 
+/// Where AgentCode puts session worktrees: outside every repo, no spaces in the path.
+fn worktree_root() -> PathBuf {
+    home().join(".agentcode/worktrees")
+}
+
+fn worktree_path(project: &Project, branch: &str) -> PathBuf {
+    worktree_root().join(&project.name).join(branch)
+}
+
+fn project_of(store: &Store, id: u32) -> CmdResult<Project> {
+    store
+        .projects()
+        .map_err(err)?
+        .into_iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| "unknown project".into())
+}
+
+/// Offer "new worktree" only in git repos. Looks for `.git` the way git does; no process.
 #[tauri::command]
 #[specta::specta]
-pub fn project_delete(store: State<'_, Store>, id: u32) -> CmdResult<()> {
+pub fn project_is_repo(store: State<'_, Store>, project_id: u32) -> CmdResult<bool> {
+    let p = project_of(&store, project_id)?;
+    Ok(Path::new(&p.path)
+        .ancestors()
+        .any(|a| a.join(".git").exists()))
+}
+
+/// What to remove along with a session that has its own worktree. Keep is the default.
+#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum Cleanup {
+    Keep,
+    Worktree,
+    Both,
+}
+
+/// Removes a session's worktree (and branch) as chosen. Refuses to lose work the user
+/// hasn't confirmed (`force`), whatever the UI showed.
+fn cleanup_worktree(
+    s: &Session,
+    project: &Project,
+    cleanup: Cleanup,
+    force: bool,
+) -> CmdResult<()> {
+    let Some(branch) = s.branch.as_deref().filter(|_| cleanup != Cleanup::Keep) else {
+        return Ok(());
+    };
+    let git = Git::new(session_env());
+    let repo = Path::new(&project.path);
+    let wt = worktree_path(project, branch);
+    let losses = git.losses(repo, &wt, branch)?;
+    let at_risk = losses.uncommitted > 0 || (cleanup == Cleanup::Both && losses.unmerged > 0);
+    if at_risk && !force {
+        return Err(format!(
+            "{}: this would lose work. Confirm to delete anyway.",
+            s.title
+        ));
+    }
+    git.remove_worktree(repo, &wt, force)?;
+    // Folders left empty by a branch name with slashes, up to (not including) the root.
+    let root = worktree_root();
+    for dir in wt.ancestors().skip(1).take_while(|d| *d != root) {
+        if std::fs::remove_dir(dir).is_err() {
+            break;
+        }
+    }
+    if cleanup == Cleanup::Both {
+        // Nothing exists only on this branch (checked above) or the user confirmed: `-D`,
+        // since git's `-d` asks a different question (merged into the current HEAD?).
+        git.delete_branch(repo, branch, true)?;
+    }
+    Ok(())
+}
+
+fn sum_losses(project: &Project, sessions: &[Session]) -> CmdResult<Losses> {
+    let git = Git::new(session_env());
+    let mut total = Losses::default();
+    for s in sessions {
+        if let Some(branch) = &s.branch {
+            let l = git.losses(
+                Path::new(&project.path),
+                &worktree_path(project, branch),
+                branch,
+            )?;
+            total.uncommitted += l.uncommitted;
+            total.unmerged += l.unmerged;
+        }
+    }
+    Ok(total)
+}
+
+/// What deleting this session's worktree and branch would lose (zeros without a worktree).
+#[tauri::command(async)]
+#[specta::specta]
+pub fn session_losses(store: State<'_, Store>, id: u32) -> CmdResult<Losses> {
+    let s = store.session(id).map_err(err)?;
+    sum_losses(&project_of(&store, s.project_id)?, &[s])
+}
+
+/// The same, summed over a project's sessions.
+#[tauri::command(async)]
+#[specta::specta]
+pub fn project_losses(store: State<'_, Store>, id: u32) -> CmdResult<Losses> {
+    let project = project_of(&store, id)?;
+    let sessions: Vec<_> = store
+        .sessions()
+        .map_err(err)?
+        .into_iter()
+        .filter(|s| s.project_id == id)
+        .collect();
+    sum_losses(&project, &sessions)
+}
+
+#[tauri::command(async)]
+#[specta::specta]
+pub fn project_delete(
+    store: State<'_, Store>,
+    id: u32,
+    cleanup: Cleanup,
+    force: bool,
+) -> CmdResult<()> {
+    let project = project_of(&store, id)?;
+    for s in store
+        .sessions()
+        .map_err(err)?
+        .iter()
+        .filter(|s| s.project_id == id)
+    {
+        cleanup_worktree(s, &project, cleanup, force)?;
+    }
     store.delete_project(id).map_err(err)
 }
 
-#[tauri::command]
+/// `branch`: run in a new worktree on this new branch, based on the project folder's
+/// current commit. None: run in the project folder itself.
+#[tauri::command(async)]
 #[specta::specta]
 pub fn session_create(
     store: State<'_, Store>,
@@ -371,13 +503,29 @@ pub fn session_create(
     agent: Agent,
     bypass: bool,
     title: String,
+    branch: Option<String>,
 ) -> CmdResult<Session> {
-    let project = store
-        .projects()
-        .map_err(err)?
-        .into_iter()
-        .find(|p| p.id == project_id)
-        .ok_or("unknown project")?;
+    let project = project_of(&store, project_id)?;
+    let (cwd, base) = match &branch {
+        None => (project.path.clone(), None),
+        Some(branch) => {
+            let git = Git::new(session_env());
+            let dir = Path::new(&project.path);
+            let repo = git
+                .toplevel(dir)
+                .ok_or("This project isn't in a git repository.")?;
+            git.check_branch(&repo, branch)?; // before the name becomes a path
+            let base = git.head(dir)?;
+            let wt = worktree_path(&project, branch);
+            if let Some(parent) = wt.parent() {
+                std::fs::create_dir_all(parent).map_err(err)?;
+            }
+            git.add_worktree(&repo, &wt, branch, &base)?;
+            // A project inside a bigger repo runs in the same subfolder of the worktree.
+            let sub = dir.strip_prefix(&repo).unwrap_or(Path::new(""));
+            (wt.join(sub).to_string_lossy().into_owned(), Some(base))
+        }
+    };
     let claude_id = match agent {
         Agent::Claude => Some(uuid_v4().map_err(err)?),
         _ => None,
@@ -388,17 +536,102 @@ pub fn session_create(
             agent,
             agent_session_id: claude_id.as_deref(),
             title: &title,
-            cwd: &project.path,
+            cwd: &cwd,
             bypass: bypass && agent != Agent::Shell,
             config: selected_config(&store, agent)?.as_deref(),
+            branch: branch.as_deref(),
+            base: base.as_deref(),
         })
         .map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 #[specta::specta]
-pub fn session_delete(store: State<'_, Store>, id: u32) -> CmdResult<()> {
+pub fn session_delete(
+    store: State<'_, Store>,
+    id: u32,
+    cleanup: Cleanup,
+    force: bool,
+) -> CmdResult<()> {
+    let s = store.session(id).map_err(err)?;
+    cleanup_worktree(&s, &project_of(&store, s.project_id)?, cleanup, force)?;
     store.delete_session(id).map_err(err)
+}
+
+/// The session's repository top folder and what its changes are measured from.
+fn diff_target(store: &Store, id: u32) -> CmdResult<(PathBuf, String)> {
+    let s = store.session(id).map_err(err)?;
+    let root = Git::new(session_env())
+        .toplevel(Path::new(&s.cwd))
+        .ok_or("Not a git repository.")?;
+    // Worktree: everything since it started. Current checkout: uncommitted changes.
+    Ok((root, s.base.unwrap_or_else(|| "HEAD".into())))
+}
+
+#[tauri::command(async)]
+#[specta::specta]
+pub fn diff_files(store: State<'_, Store>, id: u32) -> CmdResult<Vec<FileChange>> {
+    let (root, base) = diff_target(&store, id)?;
+    Git::new(session_env()).changes(&root, &base).map_err(err)
+}
+
+#[tauri::command(async)]
+#[specta::specta]
+pub fn diff_file(
+    store: State<'_, Store>,
+    id: u32,
+    path: String,
+    untracked: bool,
+) -> CmdResult<String> {
+    let (root, base) = diff_target(&store, id)?;
+    Git::new(session_env())
+        .file_diff(&root, &base, &path, untracked)
+        .map_err(err)
+}
+
+/// Refresh signals (`diff-changed`) for the session the Changes tab shows, while `on`.
+#[tauri::command(async)]
+#[specta::specta]
+pub fn diff_watch(
+    store: State<'_, Store>,
+    panel: State<'_, Panel>,
+    id: u32,
+    on: bool,
+) -> CmdResult<()> {
+    let root = if on {
+        Some(diff_target(&store, id)?.0)
+    } else {
+        None
+    };
+    panel.watch_diff(id, root).map_err(err)
+}
+
+/// While `on`: tool calls so far for the session the Activity tab shows, then `activity`
+/// events as the CLI appends. None: stopped, or no transcript yet (ask again later).
+#[tauri::command(async)]
+#[specta::specta]
+pub fn activity_watch(
+    store: State<'_, Store>,
+    panel: State<'_, Panel>,
+    id: u32,
+    on: bool,
+) -> CmdResult<Option<Vec<ToolEvent>>> {
+    let file = if on {
+        let s = store.session(id).map_err(err)?;
+        let (_, _, config) = command_for(&s, true, &home(), &mut session_env().to_vec())?;
+        match (s.agent, config, &s.agent_session_id) {
+            (Agent::Claude, Some(dir), Some(cid)) => claude_transcript(&dir, cid),
+            (Agent::Codex, Some(dir), Some(cid)) => {
+                let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+                observer::find_rollout(&dir, cid)
+            }
+            _ => None,
+        }
+        .map(|f| (s.agent, f))
+    } else {
+        None
+    };
+    Ok(panel.watch_activity(id, file))
 }
 
 /// Starts (or resumes) a stored session in a new PTY.
@@ -423,6 +656,9 @@ pub fn session_start(
     let (program, args, config) = command_for(&s, resume, &home(), &mut env)?;
     let cwd = if Path::new(&s.cwd).is_dir() {
         PathBuf::from(&s.cwd)
+    } else if s.branch.is_some() {
+        // Never run a worktree session somewhere else.
+        return Err(format!("Worktree missing: {}", s.cwd));
     } else {
         home()
     };
@@ -563,6 +799,8 @@ mod tests {
             title: "t".into(),
             cwd: "/tmp".into(),
             bypass,
+            branch: None,
+            base: None,
         }
     }
 

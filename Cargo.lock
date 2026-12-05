@@ -19,6 +19,7 @@ name = "agentcode"
 version = "0.1.0"
 dependencies = [
  "block2",
+ "git-ops",
  "libc",
  "notify",
  "objc2",
@@ -1170,6 +1171,14 @@ dependencies = [
  "libc",
  "system-deps",
  "winapi",
+]
+
+[[package]]
+name = "git-ops"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "specta",
 ]
 
 [[package]]

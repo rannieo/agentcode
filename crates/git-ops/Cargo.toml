@@ -1,0 +1,12 @@
+[package]
+name = "git-ops"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+specta = { version = "2.0.0-rc", features = ["derive"] }
+
+[lints]
+workspace = true

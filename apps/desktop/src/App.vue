@@ -1,12 +1,15 @@
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { defineAsyncComponent, onMounted } from 'vue'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { commands } from './bindings.ts'
 import ProjectSidebar from './components/ProjectSidebar.vue'
 import SessionPane from './components/SessionPane.vue'
 import NewSession from './components/NewSession.vue'
-import { addProject, app, closeFocused, load, openPanel, pastePaths, showIndex, split } from './lib/app.ts'
+import { addProject, app, closeFocused, load, openPanel, pastePaths, showIndex, split, toggleSide } from './lib/app.ts'
+
+// Diff viewer, highlighter and timeline load the first time the panel opens (perf rule 8).
+const SidePanel = defineAsyncComponent(() => import('./components/SidePanel.vue'))
 
 /** Native menu items (src-tauri/src/menu.rs) arrive here by id. */
 function onMenu(id: string) {
@@ -16,6 +19,7 @@ function onMenu(id: string) {
   else if (id === 'close-session') void closeFocused()
   else if (id === 'split-right') void split('row')
   else if (id === 'split-down') void split('col')
+  else if (id === 'toggle-panel') toggleSide()
   else if (id.startsWith('session-')) showIndex(Number(id.slice('session-'.length)))
 }
 
@@ -46,5 +50,6 @@ onMounted(async () => {
       <SessionPane v-for="(_, i) in app.layout.panes" :key="i" :index="i" />
       <NewSession v-if="app.panel" />
     </main>
+    <SidePanel v-if="app.layout.side.open" />
   </div>
 </template>

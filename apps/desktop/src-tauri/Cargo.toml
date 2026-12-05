@@ -15,6 +15,7 @@ specta-typescript = "0.0.15"
 tauri-specta = { version = "2.0.0-rc.29", features = ["derive", "typescript"] }
 pty-host = { path = "../../../crates/pty-host" }
 store = { path = "../../../crates/store" }
+git-ops = { path = "../../../crates/git-ops" }
 # Already in the tree via tauri; used directly for the native folder picker.
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSError"] }
