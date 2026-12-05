@@ -1,14 +1,15 @@
 import { nextTick, reactive, watch } from 'vue'
-import { commands, type Agent, type Project, type Session_Serialize as Session } from '../bindings.ts'
+import { commands, type Agent, type AgentConfig, type Project, type Session_Serialize as Session } from '../bindings.ts'
 import { TermView, shellQuote } from './terminal.ts'
 
-export type { Agent, Project, Session }
+export type { Agent, AgentConfig, Project, Session }
 type Layout = { panes: (number | null)[]; dir: 'row' | 'col'; focus: number }
 
 /** UI metadata only. Terminal bytes never pass through here (perf rule 2). */
 export const app = reactive({
   projects: [] as Project[],
-  claudeProfiles: [] as string[],
+  /** Config folders found per agent and the one new sessions use (one account per tool). */
+  configs: [] as AgentConfig[],
   sessions: [] as Session[],
   /** Sessions with a terminal this run. Absent = not started since launch (placeholder). */
   status: {} as Record<number, 'running' | 'exited'>,
@@ -172,10 +173,11 @@ export async function addProject(path?: string) {
   if (p) insertProject(p)
 }
 
-export async function setProjectProfile(project: Project, profile: string) {
+/** Applies to new sessions; existing ones keep the folder they started with. */
+export async function setConfig(c: AgentConfig, name: string) {
   await guard(async () => {
-    await commands.projectSetProfile(project.id, profile)
-    project.claude_profile = profile
+    await commands.configSet(c.agent, name)
+    c.selected = name
   })
 }
 
@@ -202,7 +204,7 @@ export function pastePaths(i: number, paths: string[]) {
 export async function load() {
   const st = await guard(() => commands.stateLoad())
   if (!st) return
-  app.claudeProfiles = st.claude_profiles
+  app.configs = st.configs
   app.projects = st.projects
   app.sessions = st.sessions
   try {

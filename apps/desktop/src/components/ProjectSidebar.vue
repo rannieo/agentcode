@@ -1,22 +1,16 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { addProject, app, deleteProject, deleteSession, openPanel, orderedSessions, setProjectProfile, show, type Project } from '../lib/app.ts'
+import { addProject, agentName, app, deleteProject, deleteSession, openPanel, orderedSessions, setConfig, show, type AgentConfig } from '../lib/app.ts'
 
 const glyph = { claude: '✳', codex: '◎', shell: '$' } as const
 
-function profileLabel(profile: string) {
-  if (profile === '.claude') return 'Work'
-  if (profile === '.claude_personal') return 'Personal'
-  return profile.slice('.claude_'.length)
-}
-
-async function chooseProfile(project: Project, event: Event) {
+async function chooseConfig(c: AgentConfig, event: Event) {
   const select = event.currentTarget as HTMLSelectElement
   select.disabled = true
   try {
-    await setProjectProfile(project, select.value)
+    await setConfig(c, select.value)
   } finally {
-    select.value = project.claude_profile
+    select.value = c.selected
     select.disabled = false
   }
 }
@@ -50,18 +44,6 @@ const shown = computed(() => new Set(app.layout.panes))
       <section v-for="p in app.projects" :key="p.id" class="mt-2">
         <div class="group flex items-center gap-1 px-3 py-1 text-xs text-zinc-400" :title="p.path">
           <span class="truncate font-medium">{{ p.name }}</span>
-          <select
-            :value="p.claude_profile"
-            :aria-label="`Claude account for ${p.name}`"
-            title="Claude account for new sessions"
-            class="max-w-24 shrink-0 rounded border border-zinc-700 bg-zinc-900 px-1 py-0.5 text-xs text-zinc-300 focus-visible:outline-1"
-            @change="chooseProfile(p, $event)"
-          >
-            <option v-if="!app.claudeProfiles.includes(p.claude_profile)" :value="p.claude_profile" disabled>
-              {{ profileLabel(p.claude_profile) }} (unavailable)
-            </option>
-            <option v-for="profile in app.claudeProfiles" :key="profile" :value="profile">{{ profileLabel(profile) }}</option>
-          </select>
           <button class="ml-auto rounded px-1 opacity-0 group-hover:opacity-100 hover:bg-zinc-800" title="New session" @mousedown.prevent @click="openPanel(p.id)">+</button>
           <button
             class="rounded px-1 hover:bg-zinc-800"
@@ -103,6 +85,23 @@ const shown = computed(() => new Set(app.layout.panes))
         </div>
       </section>
     </div>
+
+    <footer class="border-t border-zinc-800 px-3 py-2 text-xs text-zinc-500">
+      <p class="mb-1">Accounts for new sessions</p>
+      <label v-for="c in app.configs" :key="c.agent" class="flex items-center justify-between gap-2 py-0.5">
+        <span>{{ agentName[c.agent] }}</span>
+        <select
+          :value="c.selected"
+          :disabled="c.options.length < 2 && c.options.includes(c.selected)"
+          :title="`Config folder ${agentName[c.agent]} uses. Sessions already created keep theirs.`"
+          class="max-w-36 min-w-0 rounded border border-zinc-700 bg-zinc-900 px-1 py-0.5 text-zinc-300 focus-visible:outline-1 disabled:border-transparent disabled:bg-transparent disabled:appearance-none"
+          @change="chooseConfig(c, $event)"
+        >
+          <option v-if="!c.options.includes(c.selected)" :value="c.selected" disabled>~/{{ c.selected }} (missing)</option>
+          <option v-for="o in c.options" :key="o" :value="o">~/{{ o }}</option>
+        </select>
+      </label>
+    </footer>
 
     <p v-if="app.error" class="border-t border-zinc-800 px-3 py-2 text-xs break-words text-red-400">{{ app.error }}</p>
   </aside>

@@ -12,7 +12,8 @@ export const commands = {
 	projectAdd: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<Project>("project_add", { path }, options),
 	projectPick: (options?: InvokeOptions) => __TAURI_INVOKE<Project | null>("project_pick", undefined, options),
 	projectDelete: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("project_delete", { id }, options),
-	projectSetProfile: (id: number, profile: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("project_set_profile", { id, profile }, options),
+	/**  Choose the config folder new sessions of this agent use (existing sessions keep theirs). */
+	configSet: (agent: Agent, name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("config_set", { agent, name }, options),
 	sessionCreate: (projectId: number, agent: Agent, bypass: boolean, title: string, options?: InvokeOptions) => __TAURI_INVOKE<Session_Serialize>("session_create", { projectId, agent, bypass, title }, options),
 	sessionDelete: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("session_delete", { id }, options),
 	/**  Starts (or resumes) a stored session in a new PTY. */
@@ -29,11 +30,18 @@ export const commands = {
 /* Types */
 export type Agent = "shell" | "claude" | "codex";
 
+/**  Config folders found for one agent, and the one new sessions use. */
+export type AgentConfig = {
+	agent: Agent,
+	options: string[],
+	selected: string,
+};
+
 export type AppState = AppState_Serialize | AppState_Deserialize;
 
 export type AppState_Deserialize = {
 	projects: Project[],
-	claude_profiles: string[],
+	configs: AgentConfig[],
 	sessions: Session_Deserialize[],
 	/**  Opaque UI layout JSON, owned by the frontend. */
 	layout?: string | null,
@@ -41,7 +49,7 @@ export type AppState_Deserialize = {
 
 export type AppState_Serialize = {
 	projects: Project[],
-	claude_profiles: string[],
+	configs: AgentConfig[],
 	sessions: Session_Serialize[],
 	/**  Opaque UI layout JSON, owned by the frontend. */
 	layout: string | null,
@@ -51,7 +59,6 @@ export type Project = {
 	id: number,
 	path: string,
 	name: string,
-	claude_profile: string,
 };
 
 /**
@@ -66,8 +73,12 @@ export type Session_Deserialize = {
 	id: number,
 	project_id: number,
 	agent: Agent,
-	/**  Profile at creation, so changing the project preserves existing conversations. */
-	claude_profile?: string | null,
+	/**
+	 *  The agent's config folder under HOME at creation (`.claude`, `.codex_x`, ...).
+	 *  Resume keeps it, because the conversation lives there. None for shells and
+	 *  sessions created before configs existed.
+	 */
+	config?: string | null,
 	/**  The CLI's own session id (claude: assigned by us; codex: bound by the observer). */
 	agent_session_id?: string | null,
 	title: string,
@@ -79,8 +90,12 @@ export type Session_Serialize = {
 	id: number,
 	project_id: number,
 	agent: Agent,
-	/**  Profile at creation, so changing the project preserves existing conversations. */
-	claude_profile: string | null,
+	/**
+	 *  The agent's config folder under HOME at creation (`.claude`, `.codex_x`, ...).
+	 *  Resume keeps it, because the conversation lives there. None for shells and
+	 *  sessions created before configs existed.
+	 */
+	config: string | null,
 	/**  The CLI's own session id (claude: assigned by us; codex: bound by the observer). */
 	agent_session_id: string | null,
 	title: string,

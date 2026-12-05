@@ -127,34 +127,68 @@ fn claude_transcript_exists(config: &Path, id: &str) -> bool {
         .any(|e| e.path().join(&file).is_file())
 }
 
-fn named_profile(name: &str) -> bool {
-    name.strip_prefix(".claude_")
-        .is_some_and(|suffix| !suffix.is_empty() && !suffix.contains('/'))
+/// Where an agent keeps its config, history and login: the default folder under HOME
+/// and the env var that points the CLI somewhere else (what a `claude-personal`-style
+/// alias sets).
+fn config_base(agent: Agent) -> Option<(&'static str, &'static str)> {
+    match agent {
+        Agent::Claude => Some((".claude", "CLAUDE_CONFIG_DIR")),
+        Agent::Codex => Some((".codex", "CODEX_HOME")),
+        Agent::Shell => None,
+    }
 }
 
-fn claude_profiles(home: &Path) -> Vec<String> {
-    let mut profiles = vec![".claude".to_owned()];
-    if let Ok(entries) = std::fs::read_dir(home) {
-        for entry in entries.flatten() {
-            if let Ok(name) = entry.file_name().into_string()
-                && named_profile(&name)
-                && entry.path().is_dir()
-            {
-                profiles.push(name);
-            }
+/// `.claude` itself, or a sibling such as `.claude_personal` / `.claude-work`.
+fn is_config_name(base: &str, name: &str) -> bool {
+    name == base
+        || name
+            .strip_prefix(base)
+            .and_then(|rest| rest.strip_prefix('_').or_else(|| rest.strip_prefix('-')))
+            .is_some_and(|suffix| !suffix.is_empty() && !suffix.contains('/'))
+}
+
+/// Config folders found in HOME for this agent. The default is always offered (the
+/// CLI creates it on first run). Read-only: lists names, never opens the folders.
+/// Note: only HOME siblings; a CLAUDE_CONFIG_DIR/CODEX_HOME pointing elsewhere isn't offered.
+fn config_options(home: &Path, base: &str) -> Vec<String> {
+    let mut names = vec![base.to_owned()];
+    for entry in std::fs::read_dir(home).into_iter().flatten().flatten() {
+        if let Ok(name) = entry.file_name().into_string()
+            && name != base
+            && is_config_name(base, &name)
+            && entry.path().is_dir()
+        {
+            names.push(name);
         }
     }
-    profiles.sort();
-    profiles
+    names.sort();
+    names
 }
 
-fn profile_dir(home: &Path, name: &str) -> CmdResult<PathBuf> {
+fn config_dir(home: &Path, base: &str, name: &str) -> CmdResult<PathBuf> {
     let dir = home.join(name);
-    if name == ".claude" || (named_profile(name) && dir.is_dir()) {
+    if name == base || (is_config_name(base, name) && dir.is_dir()) {
         Ok(dir)
     } else {
-        Err(format!("Claude profile {name} is unavailable."))
+        Err(format!("~/{name} is not available on this Mac."))
     }
+}
+
+fn config_key(agent: Agent) -> String {
+    format!("config.{}", agent.as_str())
+}
+
+/// The app-wide choice for this agent; the CLI's default folder until the user picks one.
+fn selected_config(store: &Store, agent: Agent) -> CmdResult<Option<String>> {
+    let Some((base, _)) = config_base(agent) else {
+        return Ok(None);
+    };
+    Ok(Some(
+        store
+            .kv_get(&config_key(agent))
+            .map_err(err)?
+            .unwrap_or_else(|| base.to_owned()),
+    ))
 }
 
 /// Program + args for a session. Only flags the user chose; nothing else changes CLI behavior.
@@ -165,26 +199,29 @@ fn command_for(
     env: &mut Vec<(String, String)>,
 ) -> CmdResult<(String, Vec<String>)> {
     let mut args: Vec<String> = Vec::new();
+    // Point the CLI at the session's config folder, as the user's own alias would.
+    // Sessions from before configs existed keep whatever the login shell sets.
+    let config = match (config_base(s.agent), &s.config) {
+        (Some((base, var)), Some(name)) => {
+            let dir = config_dir(home, base, name)?;
+            env.retain(|(key, _)| key != var);
+            if name != base {
+                env.push((var.into(), dir.to_string_lossy().into_owned()));
+            }
+            Some(dir)
+        }
+        (Some((base, var)), None) => Some(
+            env.iter()
+                .find(|(key, _)| key == var)
+                .map(|(_, value)| PathBuf::from(value))
+                .unwrap_or_else(|| home.join(base)),
+        ),
+        (None, _) => None,
+    };
     Ok(match s.agent {
         Agent::Shell => (user_shell(), vec!["-l".into()]),
         Agent::Claude => {
-            let config = if let Some(profile) = &s.claude_profile {
-                let dir = profile_dir(home, profile)?;
-                env.retain(|(key, _)| key != "CLAUDE_CONFIG_DIR");
-                if profile != ".claude" {
-                    env.push((
-                        "CLAUDE_CONFIG_DIR".into(),
-                        dir.to_string_lossy().into_owned(),
-                    ));
-                }
-                dir
-            } else {
-                // Sessions saved before profiles used the login shell's config directory.
-                env.iter()
-                    .find(|(key, _)| key == "CLAUDE_CONFIG_DIR")
-                    .map(|(_, value)| PathBuf::from(value))
-                    .unwrap_or_else(|| home.join(".claude"))
-            };
+            let config = config.expect("claude has a config folder");
             // Bypass is always reachable through the CLI's own Shift+Tab cycle; "start in
             // bypass" is the user's per-session choice.
             args.push(if s.bypass {
@@ -215,10 +252,18 @@ fn command_for(
     })
 }
 
+/// Config folders found for one agent, and the one new sessions use.
+#[derive(serde::Serialize, specta::Type)]
+pub struct AgentConfig {
+    agent: Agent,
+    options: Vec<String>,
+    selected: String,
+}
+
 #[derive(serde::Serialize, specta::Type)]
 pub struct AppState {
     projects: Vec<Project>,
-    claude_profiles: Vec<String>,
+    configs: Vec<AgentConfig>,
     sessions: Vec<Session>,
     /// Opaque UI layout JSON, owned by the frontend.
     layout: Option<String>,
@@ -229,7 +274,17 @@ pub struct AppState {
 pub fn state_load(store: State<'_, Store>) -> CmdResult<AppState> {
     Ok(AppState {
         projects: store.projects().map_err(err)?,
-        claude_profiles: claude_profiles(&home()),
+        configs: [Agent::Claude, Agent::Codex]
+            .into_iter()
+            .map(|agent| {
+                let (base, _) = config_base(agent).expect("agents have a config base");
+                Ok(AgentConfig {
+                    agent,
+                    options: config_options(&home(), base),
+                    selected: selected_config(&store, agent)?.expect("agents have a config"),
+                })
+            })
+            .collect::<CmdResult<_>>()?,
         sessions: store.sessions().map_err(err)?,
         layout: store.kv_get("layout").map_err(err)?,
     })
@@ -288,11 +343,13 @@ pub fn project_pick(app: AppHandle, store: State<'_, Store>) -> CmdResult<Option
     }
 }
 
+/// Choose the config folder new sessions of this agent use (existing sessions keep theirs).
 #[tauri::command]
 #[specta::specta]
-pub fn project_set_profile(store: State<'_, Store>, id: u32, profile: String) -> CmdResult<()> {
-    profile_dir(&home(), &profile)?;
-    store.set_project_profile(id, &profile).map_err(err)
+pub fn config_set(store: State<'_, Store>, agent: Agent, name: String) -> CmdResult<()> {
+    let (base, _) = config_base(agent).ok_or("shell sessions have no config")?;
+    config_dir(&home(), base, &name)?;
+    store.kv_set(&config_key(agent), &name).map_err(err)
 }
 
 #[tauri::command]
@@ -328,6 +385,7 @@ pub fn session_create(
             title: &title,
             cwd: &project.path,
             bypass: bypass && agent != Agent::Shell,
+            config: selected_config(&store, agent)?.as_deref(),
         })
         .map_err(err)
 }
@@ -460,7 +518,7 @@ mod tests {
             project_id: 1,
             agent,
             agent_session_id: id.map(str::to_owned),
-            claude_profile: None,
+            config: None,
             title: "t".into(),
             cwd: "/tmp".into(),
             bypass,
@@ -477,29 +535,49 @@ mod tests {
     }
 
     #[test]
-    fn profile_controls_both_the_environment_and_transcript_lookup() {
+    fn config_folder_controls_env_and_transcript_lookup() {
         let root = std::env::temp_dir().join(uuid_v4().unwrap());
         let personal = root.join(".claude_personal");
         let transcript_dir = personal.join("projects/project");
         std::fs::create_dir_all(&transcript_dir).unwrap();
+        std::fs::create_dir_all(root.join(".codex-work")).unwrap();
+        std::fs::create_dir_all(root.join(".claudette")).unwrap(); // not a config sibling
+        std::fs::write(root.join(".claude.json"), "").unwrap(); // a file, not a folder
         std::fs::write(transcript_dir.join("example.jsonl"), "").unwrap();
-        assert_eq!(claude_profiles(&root), [".claude", ".claude_personal"]);
+        assert_eq!(
+            config_options(&root, ".claude"),
+            [".claude", ".claude_personal"]
+        );
+        assert_eq!(config_options(&root, ".codex"), [".codex", ".codex-work"]);
+
         let mut s = session(Agent::Claude, false, Some("example"));
         let mut env = kv(&[("CLAUDE_CONFIG_DIR", "/from-shell")]);
-        s.claude_profile = Some(".claude".into());
+        s.config = Some(".claude".into());
         let (_, args) = command_for(&s, true, &root, &mut env).unwrap();
         assert_eq!(args[1], "--session-id");
-        assert!(env.is_empty());
+        assert!(
+            env.is_empty(),
+            "default folder: the CLI's own default, no override"
+        );
 
-        s.claude_profile = Some(".claude_personal".into());
+        s.config = Some(".claude_personal".into());
         let (_, args) = command_for(&s, true, &root, &mut env).unwrap();
         assert_eq!(args[1], "--resume");
         assert_eq!(
             env,
             kv(&[("CLAUDE_CONFIG_DIR", personal.to_str().unwrap())])
         );
-        s.claude_profile = Some(".claude_missing".into());
+        s.config = Some(".claude_missing".into());
         assert!(command_for(&s, true, &root, &mut env).is_err());
+
+        let mut codex = session(Agent::Codex, false, None);
+        codex.config = Some(".codex-work".into());
+        let mut env = Vec::new();
+        command_for(&codex, true, &root, &mut env).unwrap();
+        assert_eq!(
+            env,
+            kv(&[("CODEX_HOME", root.join(".codex-work").to_str().unwrap())])
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 

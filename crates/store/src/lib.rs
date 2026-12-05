@@ -30,7 +30,7 @@ pub enum Agent {
 }
 
 impl Agent {
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Agent::Shell => "shell",
             Agent::Claude => "claude",
@@ -51,7 +51,6 @@ pub struct Project {
     pub id: u32,
     pub path: String,
     pub name: String,
-    pub claude_profile: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
@@ -59,8 +58,10 @@ pub struct Session {
     pub id: u32,
     pub project_id: u32,
     pub agent: Agent,
-    /// Profile at creation, so changing the project preserves existing conversations.
-    pub claude_profile: Option<String>,
+    /// The agent's config folder under HOME at creation (`.claude`, `.codex_x`, ...).
+    /// Resume keeps it, because the conversation lives there. None for shells and
+    /// sessions created before configs existed.
+    pub config: Option<String>,
     /// The CLI's own session id (claude: assigned by us; codex: bound by the observer).
     pub agent_session_id: Option<String>,
     pub title: String,
@@ -75,6 +76,7 @@ pub struct NewSession<'a> {
     pub title: &'a str,
     pub cwd: &'a str,
     pub bypass: bool,
+    pub config: Option<&'a str>,
 }
 
 const SCHEMA: &str = "
@@ -134,6 +136,15 @@ impl Store {
                 PRAGMA user_version = 2;",
             )?;
         }
+        if version < 3 {
+            // One account per tool, chosen app-wide (kv `config.<agent>`), replaces the
+            // per-project Claude profile. Sessions keep the folder they started with.
+            tx.execute_batch(
+                "ALTER TABLE sessions RENAME COLUMN claude_profile TO config;
+                ALTER TABLE projects DROP COLUMN claude_profile;
+                PRAGMA user_version = 3;",
+            )?;
+        }
         tx.commit()?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -156,7 +167,7 @@ impl Store {
             params![path, name, now_ms()],
         )?;
         Ok(db.query_row(
-            "SELECT id, path, name, claude_profile FROM projects WHERE path = ?1",
+            "SELECT id, path, name FROM projects WHERE path = ?1",
             [path],
             project_row,
         )?)
@@ -164,22 +175,10 @@ impl Store {
 
     pub fn projects(&self) -> Result<Vec<Project>> {
         let db = self.db();
-        let mut stmt = db.prepare(
-            "SELECT id, path, name, claude_profile FROM projects ORDER BY name COLLATE NOCASE",
-        )?;
+        let mut stmt =
+            db.prepare("SELECT id, path, name FROM projects ORDER BY name COLLATE NOCASE")?;
         let rows = stmt.query_map([], project_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    pub fn set_project_profile(&self, id: u32, profile: &str) -> Result<()> {
-        let changed = self.db().execute(
-            "UPDATE projects SET claude_profile = ?1 WHERE id = ?2",
-            params![profile, id],
-        )?;
-        if changed == 0 {
-            return Err(Error::NotFound);
-        }
-        Ok(())
     }
 
     /// Removes a project and all its sessions.
@@ -195,10 +194,10 @@ impl Store {
         let db = self.db();
         let now = now_ms();
         Ok(db.query_row(
-            &format!("INSERT INTO sessions (project_id, agent, agent_session_id, title, cwd, bypass, created_at, last_active_at, claude_profile)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, CASE WHEN ?2 = 'claude' THEN (SELECT claude_profile FROM projects WHERE id = ?1) END)
+            &format!("INSERT INTO sessions (project_id, agent, agent_session_id, title, cwd, bypass, created_at, last_active_at, config)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8)
              RETURNING {SESSION_COLUMNS}"),
-            params![s.project_id, s.agent.as_str(), s.agent_session_id, s.title, s.cwd, s.bypass, now],
+            params![s.project_id, s.agent.as_str(), s.agent_session_id, s.title, s.cwd, s.bypass, now, s.config],
             session_row,
         )?)
     }
@@ -261,12 +260,10 @@ fn project_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         id: r.get(0)?,
         path: r.get(1)?,
         name: r.get(2)?,
-        claude_profile: r.get(3)?,
     })
 }
 
-const SESSION_COLUMNS: &str =
-    "id, project_id, agent, agent_session_id, title, cwd, bypass, claude_profile";
+const SESSION_COLUMNS: &str = "id, project_id, agent, agent_session_id, title, cwd, bypass, config";
 
 fn session_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     Ok(Session {
@@ -277,7 +274,7 @@ fn session_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         title: r.get(4)?,
         cwd: r.get(5)?,
         bypass: r.get(6)?,
-        claude_profile: r.get(7)?,
+        config: r.get(7)?,
     })
 }
 
@@ -300,6 +297,7 @@ mod tests {
             title,
             cwd: "/tmp/p",
             bypass: true,
+            config: Some(".claude"),
         }
     }
 
@@ -338,7 +336,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_projects_upgrade_and_sessions_keep_their_original_profile() {
+    fn older_databases_upgrade_and_sessions_keep_their_config() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(SCHEMA).unwrap();
         conn.execute_batch(
@@ -347,34 +345,19 @@ mod tests {
             INSERT INTO sessions VALUES (1, 1, 'claude', 'old', 'old', '/tmp/work', 0, 0, 0);",
         )
         .unwrap();
+        // v1 -> v2 adds the per-project profile, v3 replaces it with per-session config.
         let store = Store::init(conn).unwrap();
-        let personal = ".claude_personal";
-        assert_eq!(store.projects().unwrap()[0].claude_profile, ".claude");
-        assert_eq!(store.session(1).unwrap().claude_profile, None);
-
-        store.set_project_profile(1, personal).unwrap();
-        let other = store.add_project("/tmp/other").unwrap();
-        assert_eq!(other.claude_profile, ".claude");
-        let codex = store
+        assert_eq!(store.projects().unwrap()[0].name, "work");
+        assert_eq!(store.session(1).unwrap().config, None);
+        let pinned = store
             .create_session(NewSession {
-                agent: Agent::Codex,
-                ..session(1, "codex")
+                config: Some(".claude_personal"),
+                ..session(1, "personal")
             })
             .unwrap();
-        assert_eq!(codex.claude_profile, None);
-        let pinned = store.create_session(session(1, "personal")).unwrap();
-        store.set_project_profile(1, ".claude").unwrap();
         assert_eq!(
-            store.session(pinned.id).unwrap().claude_profile.as_deref(),
-            Some(personal)
-        );
-        assert_eq!(
-            store
-                .create_session(session(1, "work"))
-                .unwrap()
-                .claude_profile
-                .as_deref(),
-            Some(".claude")
+            store.session(pinned.id).unwrap().config.as_deref(),
+            Some(".claude_personal")
         );
     }
 
