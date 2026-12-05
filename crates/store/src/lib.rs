@@ -51,6 +51,7 @@ pub struct Project {
     pub id: u32,
     pub path: String,
     pub name: String,
+    pub claude_profile: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
@@ -58,6 +59,8 @@ pub struct Session {
     pub id: u32,
     pub project_id: u32,
     pub agent: Agent,
+    /// Profile at creation, so changing the project preserves existing conversations.
+    pub claude_profile: Option<String>,
     /// The CLI's own session id (claude: assigned by us; codex: bound by the observer).
     pub agent_session_id: Option<String>,
     pub title: String,
@@ -115,16 +118,23 @@ impl Store {
         Self::init(Connection::open_in_memory()?)
     }
 
-    fn init(conn: Connection) -> Result<Self> {
+    fn init(mut conn: Connection) -> Result<Self> {
         conn.pragma_update(None, "secure_delete", true)?;
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version == 0 {
-            // Note: single schema version; add `if version == 1 { ALTER ... }` steps when step 5 adds worktree columns.
-            conn.execute_batch(SCHEMA)?;
-            conn.pragma_update(None, "user_version", 1)?;
+            tx.execute_batch(SCHEMA)?;
         }
+        if version < 2 {
+            tx.execute_batch(
+                "ALTER TABLE projects ADD COLUMN claude_profile TEXT NOT NULL DEFAULT '.claude';
+                ALTER TABLE sessions ADD COLUMN claude_profile TEXT;
+                PRAGMA user_version = 2;",
+            )?;
+        }
+        tx.commit()?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -146,30 +156,30 @@ impl Store {
             params![path, name, now_ms()],
         )?;
         Ok(db.query_row(
-            "SELECT id, path, name FROM projects WHERE path = ?1",
+            "SELECT id, path, name, claude_profile FROM projects WHERE path = ?1",
             [path],
-            |r| {
-                Ok(Project {
-                    id: r.get(0)?,
-                    path: r.get(1)?,
-                    name: r.get(2)?,
-                })
-            },
+            project_row,
         )?)
     }
 
     pub fn projects(&self) -> Result<Vec<Project>> {
         let db = self.db();
-        let mut stmt =
-            db.prepare("SELECT id, path, name FROM projects ORDER BY name COLLATE NOCASE")?;
-        let rows = stmt.query_map([], |r| {
-            Ok(Project {
-                id: r.get(0)?,
-                path: r.get(1)?,
-                name: r.get(2)?,
-            })
-        })?;
+        let mut stmt = db.prepare(
+            "SELECT id, path, name, claude_profile FROM projects ORDER BY name COLLATE NOCASE",
+        )?;
+        let rows = stmt.query_map([], project_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_project_profile(&self, id: u32, profile: &str) -> Result<()> {
+        let changed = self.db().execute(
+            "UPDATE projects SET claude_profile = ?1 WHERE id = ?2",
+            params![profile, id],
+        )?;
+        if changed == 0 {
+            return Err(Error::NotFound);
+        }
+        Ok(())
     }
 
     /// Removes a project and all its sessions.
@@ -184,26 +194,19 @@ impl Store {
     pub fn create_session(&self, s: NewSession<'_>) -> Result<Session> {
         let db = self.db();
         let now = now_ms();
-        db.execute(
-            "INSERT INTO sessions (project_id, agent, agent_session_id, title, cwd, bypass, created_at, last_active_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+        Ok(db.query_row(
+            &format!("INSERT INTO sessions (project_id, agent, agent_session_id, title, cwd, bypass, created_at, last_active_at, claude_profile)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, CASE WHEN ?2 = 'claude' THEN (SELECT claude_profile FROM projects WHERE id = ?1) END)
+             RETURNING {SESSION_COLUMNS}"),
             params![s.project_id, s.agent.as_str(), s.agent_session_id, s.title, s.cwd, s.bypass, now],
-        )?;
-        Ok(Session {
-            id: db.last_insert_rowid() as u32,
-            project_id: s.project_id,
-            agent: s.agent,
-            agent_session_id: s.agent_session_id.map(str::to_owned),
-            title: s.title.to_owned(),
-            cwd: s.cwd.to_owned(),
-            bypass: s.bypass,
-        })
+            session_row,
+        )?)
     }
 
     pub fn session(&self, id: u32) -> Result<Session> {
         let db = self.db();
         db.query_row(
-            &format!("{SESSION_SELECT} WHERE id = ?1"),
+            &format!("SELECT {SESSION_COLUMNS} FROM sessions WHERE id = ?1"),
             [id],
             session_row,
         )
@@ -215,7 +218,7 @@ impl Store {
     pub fn sessions(&self) -> Result<Vec<Session>> {
         let db = self.db();
         let mut stmt = db.prepare(&format!(
-            "{SESSION_SELECT} ORDER BY created_at DESC, id DESC"
+            "SELECT {SESSION_COLUMNS} FROM sessions ORDER BY created_at DESC, id DESC"
         ))?;
         let rows = stmt.query_map([], session_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -253,8 +256,17 @@ impl Store {
     }
 }
 
-const SESSION_SELECT: &str =
-    "SELECT id, project_id, agent, agent_session_id, title, cwd, bypass FROM sessions";
+fn project_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
+    Ok(Project {
+        id: r.get(0)?,
+        path: r.get(1)?,
+        name: r.get(2)?,
+        claude_profile: r.get(3)?,
+    })
+}
+
+const SESSION_COLUMNS: &str =
+    "id, project_id, agent, agent_session_id, title, cwd, bypass, claude_profile";
 
 fn session_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     Ok(Session {
@@ -265,6 +277,7 @@ fn session_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         title: r.get(4)?,
         cwd: r.get(5)?,
         bypass: r.get(6)?,
+        claude_profile: r.get(7)?,
     })
 }
 
@@ -322,6 +335,47 @@ mod tests {
         s.kv_set("layout", "a").unwrap();
         s.kv_set("layout", "b").unwrap();
         assert_eq!(s.kv_get("layout").unwrap().as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn legacy_projects_upgrade_and_sessions_keep_their_original_profile() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute_batch(
+            "PRAGMA user_version = 1;
+            INSERT INTO projects VALUES (1, '/tmp/work', 'work', 0);
+            INSERT INTO sessions VALUES (1, 1, 'claude', 'old', 'old', '/tmp/work', 0, 0, 0);",
+        )
+        .unwrap();
+        let store = Store::init(conn).unwrap();
+        let personal = ".claude_personal";
+        assert_eq!(store.projects().unwrap()[0].claude_profile, ".claude");
+        assert_eq!(store.session(1).unwrap().claude_profile, None);
+
+        store.set_project_profile(1, personal).unwrap();
+        let other = store.add_project("/tmp/other").unwrap();
+        assert_eq!(other.claude_profile, ".claude");
+        let codex = store
+            .create_session(NewSession {
+                agent: Agent::Codex,
+                ..session(1, "codex")
+            })
+            .unwrap();
+        assert_eq!(codex.claude_profile, None);
+        let pinned = store.create_session(session(1, "personal")).unwrap();
+        store.set_project_profile(1, ".claude").unwrap();
+        assert_eq!(
+            store.session(pinned.id).unwrap().claude_profile.as_deref(),
+            Some(personal)
+        );
+        assert_eq!(
+            store
+                .create_session(session(1, "work"))
+                .unwrap()
+                .claude_profile
+                .as_deref(),
+            Some(".claude")
+        );
     }
 
     #[test]

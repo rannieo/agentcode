@@ -8,6 +8,7 @@ type Layout = { panes: (number | null)[]; dir: 'row' | 'col'; focus: number }
 /** UI metadata only. Terminal bytes never pass through here (perf rule 2). */
 export const app = reactive({
   projects: [] as Project[],
+  claudeProfiles: [] as string[],
   sessions: [] as Session[],
   /** Sessions with a terminal this run. Absent = not started since launch (placeholder). */
   status: {} as Record<number, 'running' | 'exited'>,
@@ -171,6 +172,13 @@ export async function addProject(path?: string) {
   if (p) insertProject(p)
 }
 
+export async function setProjectProfile(project: Project, profile: string) {
+  await guard(async () => {
+    await commands.projectSetProfile(project.id, profile)
+    project.claude_profile = profile
+  })
+}
+
 export async function deleteProject(id: number) {
   if (!(await guard(async () => (await commands.projectDelete(id), true)))) return
   for (const s of app.sessions.filter((s) => s.project_id === id)) {
@@ -194,6 +202,7 @@ export function pastePaths(i: number, paths: string[]) {
 export async function load() {
   const st = await guard(() => commands.stateLoad())
   if (!st) return
+  app.claudeProfiles = st.claude_profiles
   app.projects = st.projects
   app.sessions = st.sessions
   try {

@@ -91,13 +91,6 @@ pub fn session_env() -> &'static [(String, String)] {
     })
 }
 
-fn session_var(k: &str) -> Option<&'static str> {
-    session_env()
-        .iter()
-        .find(|(x, _)| x == k)
-        .map(|(_, v)| v.as_str())
-}
-
 fn home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -124,12 +117,8 @@ fn uuid_v4() -> std::io::Result<String> {
 
 /// Has claude written a transcript for this session id? Read-only lookup in the CLI's
 /// own data dir; decides `--resume <id>` vs starting fresh with `--session-id <id>`.
-fn claude_transcript_exists(id: &str) -> bool {
-    // The sessions' CLAUDE_CONFIG_DIR, not ours: that is where their claude writes.
-    let dir = session_var("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home().join(".claude"))
-        .join("projects");
+fn claude_transcript_exists(config: &Path, id: &str) -> bool {
+    let dir = config.join("projects");
     let file = format!("{id}.jsonl");
     std::fs::read_dir(dir)
         .into_iter()
@@ -138,12 +127,64 @@ fn claude_transcript_exists(id: &str) -> bool {
         .any(|e| e.path().join(&file).is_file())
 }
 
+fn named_profile(name: &str) -> bool {
+    name.strip_prefix(".claude_")
+        .is_some_and(|suffix| !suffix.is_empty() && !suffix.contains('/'))
+}
+
+fn claude_profiles(home: &Path) -> Vec<String> {
+    let mut profiles = vec![".claude".to_owned()];
+    if let Ok(entries) = std::fs::read_dir(home) {
+        for entry in entries.flatten() {
+            if let Ok(name) = entry.file_name().into_string()
+                && named_profile(&name)
+                && entry.path().is_dir()
+            {
+                profiles.push(name);
+            }
+        }
+    }
+    profiles.sort();
+    profiles
+}
+
+fn profile_dir(home: &Path, name: &str) -> CmdResult<PathBuf> {
+    let dir = home.join(name);
+    if name == ".claude" || (named_profile(name) && dir.is_dir()) {
+        Ok(dir)
+    } else {
+        Err(format!("Claude profile {name} is unavailable."))
+    }
+}
+
 /// Program + args for a session. Only flags the user chose; nothing else changes CLI behavior.
-fn command_for(s: &Session, resume: bool) -> (String, Vec<String>) {
+fn command_for(
+    s: &Session,
+    resume: bool,
+    home: &Path,
+    env: &mut Vec<(String, String)>,
+) -> CmdResult<(String, Vec<String>)> {
     let mut args: Vec<String> = Vec::new();
-    match s.agent {
+    Ok(match s.agent {
         Agent::Shell => (user_shell(), vec!["-l".into()]),
         Agent::Claude => {
+            let config = if let Some(profile) = &s.claude_profile {
+                let dir = profile_dir(home, profile)?;
+                env.retain(|(key, _)| key != "CLAUDE_CONFIG_DIR");
+                if profile != ".claude" {
+                    env.push((
+                        "CLAUDE_CONFIG_DIR".into(),
+                        dir.to_string_lossy().into_owned(),
+                    ));
+                }
+                dir
+            } else {
+                // Sessions saved before profiles used the login shell's config directory.
+                env.iter()
+                    .find(|(key, _)| key == "CLAUDE_CONFIG_DIR")
+                    .map(|(_, value)| PathBuf::from(value))
+                    .unwrap_or_else(|| home.join(".claude"))
+            };
             // Bypass is always reachable through the CLI's own Shift+Tab cycle; "start in
             // bypass" is the user's per-session choice.
             args.push(if s.bypass {
@@ -152,7 +193,7 @@ fn command_for(s: &Session, resume: bool) -> (String, Vec<String>) {
                 "--allow-dangerously-skip-permissions".into()
             });
             if let Some(id) = &s.agent_session_id {
-                let flag = if claude_transcript_exists(id) {
+                let flag = if claude_transcript_exists(&config, id) {
                     "--resume"
                 } else {
                     "--session-id"
@@ -171,12 +212,13 @@ fn command_for(s: &Session, resume: bool) -> (String, Vec<String>) {
             }
             ("codex".into(), args)
         }
-    }
+    })
 }
 
 #[derive(serde::Serialize, specta::Type)]
 pub struct AppState {
     projects: Vec<Project>,
+    claude_profiles: Vec<String>,
     sessions: Vec<Session>,
     /// Opaque UI layout JSON, owned by the frontend.
     layout: Option<String>,
@@ -187,6 +229,7 @@ pub struct AppState {
 pub fn state_load(store: State<'_, Store>) -> CmdResult<AppState> {
     Ok(AppState {
         projects: store.projects().map_err(err)?,
+        claude_profiles: claude_profiles(&home()),
         sessions: store.sessions().map_err(err)?,
         layout: store.kv_get("layout").map_err(err)?,
     })
@@ -243,6 +286,13 @@ pub fn project_pick(app: AppHandle, store: State<'_, Store>) -> CmdResult<Option
         Some(path) => project_add(store, path).map(Some),
         None => Ok(None),
     }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn project_set_profile(store: State<'_, Store>, id: u32, profile: String) -> CmdResult<()> {
+    profile_dir(&home(), &profile)?;
+    store.set_project_profile(id, &profile).map_err(err)
 }
 
 #[tauri::command]
@@ -304,13 +354,13 @@ pub fn session_start(
     on_exit: Channel<u32>,
 ) -> CmdResult<PtyId> {
     let s = store.session(session_id).map_err(err)?;
-    let (program, args) = command_for(&s, resume);
+    let mut env = session_env().to_vec();
+    let (program, args) = command_for(&s, resume, &home(), &mut env)?;
     let cwd = if Path::new(&s.cwd).is_dir() {
         PathBuf::from(&s.cwd)
     } else {
         home()
     };
-    let env = session_env().to_vec();
     let id = host
         .spawn(
             SpawnOpts {
@@ -410,6 +460,7 @@ mod tests {
             project_id: 1,
             agent,
             agent_session_id: id.map(str::to_owned),
+            claude_profile: None,
             title: "t".into(),
             cwd: "/tmp".into(),
             bypass,
@@ -426,7 +477,37 @@ mod tests {
     }
 
     #[test]
+    fn profile_controls_both_the_environment_and_transcript_lookup() {
+        let root = std::env::temp_dir().join(uuid_v4().unwrap());
+        let personal = root.join(".claude_personal");
+        let transcript_dir = personal.join("projects/project");
+        std::fs::create_dir_all(&transcript_dir).unwrap();
+        std::fs::write(transcript_dir.join("example.jsonl"), "").unwrap();
+        assert_eq!(claude_profiles(&root), [".claude", ".claude_personal"]);
+        let mut s = session(Agent::Claude, false, Some("example"));
+        let mut env = kv(&[("CLAUDE_CONFIG_DIR", "/from-shell")]);
+        s.claude_profile = Some(".claude".into());
+        let (_, args) = command_for(&s, true, &root, &mut env).unwrap();
+        assert_eq!(args[1], "--session-id");
+        assert!(env.is_empty());
+
+        s.claude_profile = Some(".claude_personal".into());
+        let (_, args) = command_for(&s, true, &root, &mut env).unwrap();
+        assert_eq!(args[1], "--resume");
+        assert_eq!(
+            env,
+            kv(&[("CLAUDE_CONFIG_DIR", personal.to_str().unwrap())])
+        );
+        s.claude_profile = Some(".claude_missing".into());
+        assert!(command_for(&s, true, &root, &mut env).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn agent_flags_follow_the_session_choice() {
+        let command_for = |s: &Session, resume| {
+            super::command_for(s, resume, Path::new("/unused"), &mut Vec::new()).unwrap()
+        };
         let new_id = "00000000-0000-4000-8000-00000000abcd"; // no transcript exists
         let (p, a) = command_for(&session(Agent::Claude, false, Some(new_id)), false);
         assert_eq!(p, "claude");

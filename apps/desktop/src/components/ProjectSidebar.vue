@@ -1,8 +1,25 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { addProject, app, deleteProject, deleteSession, openPanel, orderedSessions, show } from '../lib/app.ts'
+import { addProject, app, deleteProject, deleteSession, openPanel, orderedSessions, setProjectProfile, show, type Project } from '../lib/app.ts'
 
 const glyph = { claude: '✳', codex: '◎', shell: '$' } as const
+
+function profileLabel(profile: string) {
+  if (profile === '.claude') return 'Work'
+  if (profile === '.claude_personal') return 'Personal'
+  return profile.slice('.claude_'.length)
+}
+
+async function chooseProfile(project: Project, event: Event) {
+  const select = event.currentTarget as HTMLSelectElement
+  select.disabled = true
+  try {
+    await setProjectProfile(project, select.value)
+  } finally {
+    select.value = project.claude_profile
+    select.disabled = false
+  }
+}
 
 // Two-click delete: first click arms, second confirms. Never deletes on one click.
 const armed = ref<string | null>(null)
@@ -33,6 +50,18 @@ const shown = computed(() => new Set(app.layout.panes))
       <section v-for="p in app.projects" :key="p.id" class="mt-2">
         <div class="group flex items-center gap-1 px-3 py-1 text-xs text-zinc-400" :title="p.path">
           <span class="truncate font-medium">{{ p.name }}</span>
+          <select
+            :value="p.claude_profile"
+            :aria-label="`Claude account for ${p.name}`"
+            title="Claude account for new sessions"
+            class="max-w-24 shrink-0 rounded border border-zinc-700 bg-zinc-900 px-1 py-0.5 text-xs text-zinc-300 focus-visible:outline-1"
+            @change="chooseProfile(p, $event)"
+          >
+            <option v-if="!app.claudeProfiles.includes(p.claude_profile)" :value="p.claude_profile" disabled>
+              {{ profileLabel(p.claude_profile) }} (unavailable)
+            </option>
+            <option v-for="profile in app.claudeProfiles" :key="profile" :value="profile">{{ profileLabel(profile) }}</option>
+          </select>
           <button class="ml-auto rounded px-1 opacity-0 group-hover:opacity-100 hover:bg-zinc-800" title="New session" @mousedown.prevent @click="openPanel(p.id)">+</button>
           <button
             class="rounded px-1 hover:bg-zinc-800"
@@ -55,14 +84,14 @@ const shown = computed(() => new Set(app.layout.panes))
           @click="show(s.id)"
         >
           <span class="w-3 shrink-0 text-center text-zinc-500">{{ glyph[s.agent] }}</span>
-          <span class="truncate">{{ s.title }}</span>
-          <span v-if="s.bypass" class="h-1.5 w-1.5 shrink-0 rounded-full bg-red-500" title="Started in permission bypass" />
+          <div class="min-w-0 flex-1">
+            <div class="truncate" :title="s.title">{{ s.title }}</div>
+            <p class="flex flex-wrap items-baseline gap-x-1.5 text-[11px] leading-4 text-zinc-400">
+              <span>{{ app.status[s.id] === 'running' ? 'Running' : 'Stopped' }}</span>
+              <span v-if="s.bypass" class="text-amber-300" title="This session is configured to start with permission bypass">Bypass enabled</span>
+            </p>
+          </div>
           <span class="ml-auto shrink-0 text-[10px] text-zinc-600 group-hover:hidden">{{ shortcut.get(s.id) ? `⌘${shortcut.get(s.id)}` : '' }}</span>
-          <span
-            class="h-1.5 w-1.5 shrink-0 rounded-full"
-            :class="app.status[s.id] === 'running' ? 'bg-green-400' : 'bg-zinc-600'"
-            :title="app.status[s.id] === 'running' ? 'running' : 'exited'"
-          />
           <button
             class="shrink-0 rounded px-1 text-xs hover:bg-zinc-700"
             :class="armed === `s${s.id}` ? 'text-red-400' : 'hidden group-hover:block'"

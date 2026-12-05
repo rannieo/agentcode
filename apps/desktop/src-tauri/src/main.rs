@@ -16,6 +16,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             project_add,
             project_pick,
             project_delete,
+            project_set_profile,
             session_create,
             session_delete,
             session_start,
