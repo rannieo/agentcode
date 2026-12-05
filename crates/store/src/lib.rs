@@ -231,6 +231,15 @@ impl Store {
         Ok(())
     }
 
+    /// The CLI's own id for this session, learned from the CLI (Claude `/clear`, Codex rollout).
+    pub fn set_agent_session_id(&self, id: u32, agent_session_id: &str) -> Result<()> {
+        self.db().execute(
+            "UPDATE sessions SET agent_session_id = ?2 WHERE id = ?1",
+            params![id, agent_session_id],
+        )?;
+        Ok(())
+    }
+
     pub fn delete_session(&self, id: u32) -> Result<()> {
         let db = self.db();
         if db.execute("DELETE FROM sessions WHERE id = ?1", [id])? == 0 {

@@ -58,6 +58,93 @@ pub struct SpawnOpts {
     pub env: Vec<(String, String)>,
     pub cols: u16,
     pub rows: u16,
+    /// Called for each terminal alert the child raises, visible or not.
+    pub on_notify: Option<Box<dyn FnMut(Alert) + Send>>,
+}
+
+/// A program asking for attention the way terminals understand.
+#[derive(Debug, PartialEq)]
+pub enum Alert {
+    /// A bare BEL.
+    Bell,
+    /// `ESC ] 9 ; text` (iTerm2-style notification).
+    Notify(String),
+}
+
+/// Finds alerts in a byte stream split at arbitrary points: bare BELs, and OSC 9 text
+/// (minus ConEmu's `9;4;...` progress reports, which share the number). A BEL that ends
+/// another string (window title, DCS, APC) is not an alert.
+#[derive(Default)]
+pub struct AlertScanner {
+    state: ScanState,
+    body: Vec<u8>,
+}
+
+#[derive(Default, Clone, Copy, PartialEq)]
+enum ScanState {
+    #[default]
+    Ground,
+    Esc,
+    Osc,
+    Osc9,
+    Body,
+    BodyEsc,
+    /// Inside a string we don't read; skip to its BEL or ST.
+    Other,
+    OtherEsc,
+}
+
+const OSC_MAX: usize = 4096;
+
+impl AlertScanner {
+    pub fn feed(&mut self, bytes: &[u8], out: &mut Vec<Alert>) {
+        use ScanState::*;
+        for &b in bytes {
+            self.state = match (self.state, b) {
+                (Ground, 0x07) => {
+                    out.push(Alert::Bell);
+                    Ground
+                }
+                (Esc, b']') => Osc,
+                (Esc, b'P' | b'_' | b'^' | b'X') => Other,
+                (Osc, b'9') => Osc9,
+                (Osc9, b';') => {
+                    self.body.clear();
+                    Body
+                }
+                (Osc | Osc9 | Other, 0x07) => Ground,
+                (Osc | Osc9 | Other, 0x1b) => OtherEsc,
+                (Osc | Osc9 | Other, _) => Other,
+                (OtherEsc, b'\\') => Ground,
+                (OtherEsc, _) => Other,
+                (Body, 0x07) => {
+                    self.finish(out);
+                    Ground
+                }
+                (Body, 0x1b) => BodyEsc,
+                (BodyEsc, b'\\') => {
+                    self.finish(out);
+                    Ground
+                }
+                (Body, _) if self.body.len() < OSC_MAX => {
+                    self.body.push(b);
+                    Body
+                }
+                (Body, _) => Body, // Note: overlong text is truncated, not dropped
+                (_, 0x1b) => Esc,
+                _ => Ground,
+            };
+        }
+    }
+
+    fn finish(&mut self, out: &mut Vec<Alert>) {
+        if !self.body.starts_with(b"4;") {
+            out.push(Alert::Notify(
+                String::from_utf8_lossy(&self.body).into_owned(),
+            ));
+        }
+        self.body.clear();
+    }
 }
 
 #[derive(Default)]
@@ -211,6 +298,8 @@ impl PtyHost {
         // Batcher: wakes only when data arrives (no polling), then coalesces briefly.
         let (flushed_tx, flushed_rx) = mpsc::channel::<()>();
         let out = output.clone();
+        let mut on_notify = opts.on_notify;
+        let mut scan = AlertScanner::default();
         thread::Builder::new()
             .name("pty-batch".into())
             .spawn(move || {
@@ -225,6 +314,11 @@ impl PtyHost {
                                 break;
                             }
                         }
+                    }
+                    if let Some(f) = on_notify.as_mut() {
+                        let mut found = Vec::new();
+                        scan.feed(&batch, &mut found);
+                        found.into_iter().for_each(&mut *f);
                     }
                     out.lock().unwrap().push(batch);
                 }
@@ -288,6 +382,11 @@ impl PtyHost {
     pub fn set_visible(&self, id: SessionId, visible: bool) -> Result<()> {
         self.get(id)?.output.lock().unwrap().set_visible(visible);
         Ok(())
+    }
+
+    /// False while the UI has the session hidden (its output is being buffered).
+    pub fn is_visible(&self, id: SessionId) -> bool {
+        self.get(id).is_ok_and(|s| s.output.lock().unwrap().visible)
     }
 
     pub fn pid(&self, id: SessionId) -> Result<u32> {
@@ -384,6 +483,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn alerts_found_across_chunk_splits() {
+        let stream = b"a\x1b]9;Approval requested: ls\x07b\x1b]9;4;1;50\x07\x1b]0;title\x07\x07\x1bPq\x07\x1b\\\x1b]9;two\x1b\\";
+        for split in 0..stream.len() {
+            let mut sc = AlertScanner::default();
+            let mut out = Vec::new();
+            sc.feed(&stream[..split], &mut out);
+            sc.feed(&stream[split..], &mut out);
+            assert_eq!(
+                out,
+                [
+                    Alert::Notify("Approval requested: ls".into()),
+                    Alert::Bell, // the bare one after the title, not the title's terminator
+                    Alert::Notify("two".into())
+                ],
+                "split at {split}"
+            );
+        }
+    }
+
+    #[test]
+    fn notify_callback_sees_output_while_hidden() {
+        let host = PtyHost::new();
+        let (tx, rx) = mpsc::channel();
+        let mut opts = sh(r"sleep 0.2; printf '\033]9;needs you\007'");
+        opts.on_notify = Some(Box::new(move |t| {
+            let _ = tx.send(t);
+        }));
+        let (id, _) = run(&host, opts);
+        host.set_visible(id, false).unwrap();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Alert::Notify("needs you".into())
+        );
+    }
+
+    #[test]
     fn login_env_comes_from_a_clean_shell() {
         let base = vec![("HOME".to_owned(), "/tmp/agentcode-home".to_owned())];
         let env = login_env("/bin/sh", &base).expect("sh reports an env");
@@ -414,6 +549,7 @@ mod tests {
             env: std::env::vars().collect(),
             cols: 80,
             rows: 24,
+            on_notify: None,
         }
     }
 

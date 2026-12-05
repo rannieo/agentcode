@@ -179,6 +179,9 @@ export class TermView {
   /** Hide: Rust buffers output, and the WebGL context is released (WebKit caps live contexts). */
   detach() {
     if (!this.el.isConnected) return
+    // Removing a focused element fires no blur in WebKit; blur first so a program that asked
+    // for focus reports (Codex decides when to ring by it) learns it is no longer on screen.
+    this.term.blur()
     this.setVisible(false)
     this.webgl?.dispose()
     this.webgl = undefined

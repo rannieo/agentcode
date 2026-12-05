@@ -3,10 +3,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use pty_host::{PtyHost, SessionId as PtyId, SpawnOpts};
+use crate::observer::{self, CodexSpec, Observer};
+use pty_host::{Alert, PtyHost, SessionId as PtyId, SpawnOpts};
 use store::{Agent, NewSession, Project, Session, Store};
 use tauri::ipc::{Channel, InvokeResponseBody, IpcResponse};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 /// Raw PTY output. Sent as an ArrayBuffer, never JSON-encoded.
 /// An empty buffer is the pty-host reset marker (hidden session overflowed).
@@ -191,13 +192,14 @@ fn selected_config(store: &Store, agent: Agent) -> CmdResult<Option<String>> {
     ))
 }
 
-/// Program + args for a session. Only flags the user chose; nothing else changes CLI behavior.
+/// Program, args and config folder for a session. Behavior flags are only the ones the user
+/// chose; the rest is per-session observation.
 fn command_for(
     s: &Session,
     resume: bool,
     home: &Path,
     env: &mut Vec<(String, String)>,
-) -> CmdResult<(String, Vec<String>)> {
+) -> CmdResult<(String, Vec<String>, Option<PathBuf>)> {
     let mut args: Vec<String> = Vec::new();
     // Point the CLI at the session's config folder, as the user's own alias would.
     // Sessions from before configs existed keep whatever the login shell sets.
@@ -218,10 +220,10 @@ fn command_for(
         ),
         (None, _) => None,
     };
-    Ok(match s.agent {
+    let (program, args) = match s.agent {
         Agent::Shell => (user_shell(), vec!["-l".into()]),
         Agent::Claude => {
-            let config = config.expect("claude has a config folder");
+            let config = config.as_deref().expect("claude has a config folder");
             // Bypass is always reachable through the CLI's own Shift+Tab cycle; "start in
             // bypass" is the user's per-session choice.
             args.push(if s.bypass {
@@ -230,26 +232,29 @@ fn command_for(
                 "--allow-dangerously-skip-permissions".into()
             });
             if let Some(id) = &s.agent_session_id {
-                let flag = if claude_transcript_exists(&config, id) {
+                let flag = if claude_transcript_exists(config, id) {
                     "--resume"
                 } else {
                     "--session-id"
                 };
                 args.extend([flag.into(), id.clone()]);
             }
+            args.extend(["--settings".into(), observer::claude_settings()]);
             ("claude".into(), args)
         }
         Agent::Codex => {
             if resume {
-                // Note: native picker until the step 4 observer binds codex ids.
                 args.push("resume".into());
+                // Bound by the observer from the rollout; older sessions get the picker.
+                args.extend(s.agent_session_id.clone());
             }
             if s.bypass {
                 args.push("--dangerously-bypass-approvals-and-sandbox".into());
             }
             ("codex".into(), args)
         }
-    })
+    };
+    Ok((program, args, config))
 }
 
 /// Config folders found for one agent, and the one new sessions use.
@@ -402,8 +407,10 @@ pub fn session_delete(store: State<'_, Store>, id: u32) -> CmdResult<()> {
 #[specta::specta]
 #[allow(clippy::too_many_arguments)]
 pub fn session_start(
+    app: AppHandle,
     host: State<'_, PtyHost>,
     store: State<'_, Store>,
+    observer: State<'_, Observer>,
     session_id: u32,
     resume: bool,
     cols: u16,
@@ -413,12 +420,40 @@ pub fn session_start(
 ) -> CmdResult<PtyId> {
     let s = store.session(session_id).map_err(err)?;
     let mut env = session_env().to_vec();
-    let (program, args) = command_for(&s, resume, &home(), &mut env)?;
+    let (program, args, config) = command_for(&s, resume, &home(), &mut env)?;
     let cwd = if Path::new(&s.cwd).is_dir() {
         PathBuf::from(&s.cwd)
     } else {
         home()
     };
+    let codex = (s.agent == Agent::Codex).then(|| CodexSpec {
+        home: config.clone().expect("codex has a config folder"),
+        cwd: s.cwd.clone(),
+        known_id: s.agent_session_id.clone().filter(|_| resume),
+    });
+    let on_notify: Option<Box<dyn FnMut(Alert) + Send>> = match s.agent {
+        Agent::Claude => {
+            env.push(("AGENTCODE_SESSION".into(), session_id.to_string()));
+            env.push((
+                "AGENTCODE_SOCK".into(),
+                observer.sock().to_string_lossy().into_owned(),
+            ));
+            None
+        }
+        // Codex rings the terminal as the user configured it (see observer::ALERT_SETTLE).
+        Agent::Codex => {
+            let app = app.clone();
+            Some(Box::new(move |alert| {
+                let text = match alert {
+                    Alert::Bell => None,
+                    Alert::Notify(text) => Some(text),
+                };
+                app.state::<Observer>().alert(session_id, text)
+            }))
+        }
+        Agent::Shell => None,
+    };
+    let generation = observer.track(session_id, s.title.clone(), codex);
     let id = host
         .spawn(
             SpawnOpts {
@@ -428,15 +463,21 @@ pub fn session_start(
                 env,
                 cols,
                 rows,
+                on_notify,
             },
             Box::new(move |bytes| {
                 let _ = on_data.send(PtyBytes(bytes));
             }),
             Box::new(move |code| {
+                app.state::<Observer>().forget(session_id, generation);
                 let _ = on_exit.send(code);
             }),
         )
-        .map_err(err)?;
+        .map_err(|e| {
+            observer.forget(session_id, generation);
+            err(e)
+        })?;
+    observer.spawned(session_id, generation, id);
     let _ = store.touch_session(session_id);
     Ok(id)
 }
@@ -553,7 +594,7 @@ mod tests {
         let mut s = session(Agent::Claude, false, Some("example"));
         let mut env = kv(&[("CLAUDE_CONFIG_DIR", "/from-shell")]);
         s.config = Some(".claude".into());
-        let (_, args) = command_for(&s, true, &root, &mut env).unwrap();
+        let (_, args, _) = command_for(&s, true, &root, &mut env).unwrap();
         assert_eq!(args[1], "--session-id");
         assert!(
             env.is_empty(),
@@ -561,8 +602,9 @@ mod tests {
         );
 
         s.config = Some(".claude_personal".into());
-        let (_, args) = command_for(&s, true, &root, &mut env).unwrap();
+        let (_, args, dir) = command_for(&s, true, &root, &mut env).unwrap();
         assert_eq!(args[1], "--resume");
+        assert_eq!(dir, Some(personal.clone()));
         assert_eq!(
             env,
             kv(&[("CLAUDE_CONFIG_DIR", personal.to_str().unwrap())])
@@ -584,26 +626,42 @@ mod tests {
     #[test]
     fn agent_flags_follow_the_session_choice() {
         let command_for = |s: &Session, resume| {
-            super::command_for(s, resume, Path::new("/unused"), &mut Vec::new()).unwrap()
+            let (p, a, _) =
+                super::command_for(s, resume, Path::new("/unused"), &mut Vec::new()).unwrap();
+            (p, a)
         };
         let new_id = "00000000-0000-4000-8000-00000000abcd"; // no transcript exists
         let (p, a) = command_for(&session(Agent::Claude, false, Some(new_id)), false);
         assert_eq!(p, "claude");
         assert_eq!(
-            a,
+            a[..3],
             [
                 "--allow-dangerously-skip-permissions",
                 "--session-id",
                 new_id
             ]
         );
+        assert_eq!(
+            a[3..],
+            ["--settings".to_owned(), observer::claude_settings()]
+        );
         let (_, a) = command_for(&session(Agent::Claude, true, Some(new_id)), true);
         assert_eq!(a[0], "--dangerously-skip-permissions");
 
         let (p, a) = command_for(&session(Agent::Codex, false, None), false);
-        assert_eq!((p.as_str(), a.len()), ("codex", 0));
+        assert_eq!(
+            (p.as_str(), a.len()),
+            ("codex", 0),
+            "Codex runs as the user configured it"
+        );
         let (_, a) = command_for(&session(Agent::Codex, true, None), true);
-        assert_eq!(a, ["resume", "--dangerously-bypass-approvals-and-sandbox"]);
+        assert_eq!(a[0], "resume", "unbound: Codex's own picker");
+        assert_eq!(
+            a.last().unwrap(),
+            "--dangerously-bypass-approvals-and-sandbox"
+        );
+        let (_, a) = command_for(&session(Agent::Codex, false, Some("019a")), true);
+        assert_eq!(a[..2], ["resume", "019a"], "bound: straight back in");
 
         let (_, a) = command_for(&session(Agent::Shell, true, None), false);
         assert_eq!(a, ["-l"], "shell never gets agent flags");

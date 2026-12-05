@@ -1,5 +1,6 @@
 mod commands;
 mod menu;
+mod observer;
 
 use std::time::Duration;
 
@@ -61,6 +62,7 @@ fn main() {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             app.manage(store::Store::open(&dir.join("agentcode.db"))?);
+            app.manage(observer::Observer::start(app.handle(), &dir)?);
             Ok(())
         })
         // Red close button hides the window; sessions keep running. Only Cmd+Q quits.
@@ -79,7 +81,10 @@ fn main() {
                     let _ = w.set_focus();
                 }
             }
-            RunEvent::Exit => app.state::<PtyHost>().close_all(Duration::from_millis(500)),
+            RunEvent::Exit => {
+                app.state::<PtyHost>().close_all(Duration::from_millis(500));
+                app.state::<observer::Observer>().shutdown();
+            }
             _ => {}
         });
 }

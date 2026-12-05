@@ -1,9 +1,12 @@
 import { nextTick, reactive, watch } from 'vue'
+import { listen } from '@tauri-apps/api/event'
 import { commands, type Agent, type AgentConfig, type Project, type Session_Serialize as Session } from '../bindings.ts'
 import { TermView, shellQuote } from './terminal.ts'
 
 export type { Agent, AgentConfig, Project, Session }
 type Layout = { panes: (number | null)[]; dir: 'row' | 'col'; focus: number }
+/** What the agent is doing, from the step 4 observer (src-tauri/src/observer.rs). */
+export type Activity = 'working' | 'needs' | 'done' | 'idle'
 
 /** UI metadata only. Terminal bytes never pass through here (perf rule 2). */
 export const app = reactive({
@@ -13,6 +16,7 @@ export const app = reactive({
   sessions: [] as Session[],
   /** Sessions with a terminal this run. Absent = not started since launch (placeholder). */
   status: {} as Record<number, 'running' | 'exited'>,
+  activity: {} as Record<number, Activity>,
   layout: { panes: [null], dir: 'row', focus: 0 } as Layout,
   /** New-session panel; projectId preselects a project, skipProject jumps to the agent step. */
   panel: null as null | { projectId: number | null; skipProject: boolean },
@@ -92,6 +96,7 @@ function dropView(id: number) {
   views.get(id)?.dispose()
   views.delete(id)
   delete app.status[id]
+  delete app.activity[id]
 }
 
 /** Remove a pane slot; a split collapses back to one pane. */
@@ -202,6 +207,12 @@ export function pastePaths(i: number, paths: string[]) {
 }
 
 export async function load() {
+  void listen<{ id: number; activity: Activity | null }>('session-activity', ({ payload: { id, activity } }) => {
+    if (activity) app.activity[id] = activity
+    else delete app.activity[id]
+  })
+  // Notification click: Rust already brought the window forward.
+  void listen<number>('show-session', ({ payload }) => void show(payload))
   const st = await guard(() => commands.stateLoad())
   if (!st) return
   app.configs = st.configs

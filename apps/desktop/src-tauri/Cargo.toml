@@ -17,7 +17,17 @@ pty-host = { path = "../../../crates/pty-host" }
 store = { path = "../../../crates/store" }
 # Already in the tree via tauri; used directly for the native folder picker.
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSError"] }
+# Step 4 observer. serde_json/objc2/block2/user-notifications are already in the tree via tauri.
+serde_json = "1"
+notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
+libc = "0.2"
+objc2 = "0.6"
+block2 = "0.6"
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger"] }
+
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }
 
 [lints]
 workspace = true

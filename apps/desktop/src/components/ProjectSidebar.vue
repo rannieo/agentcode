@@ -3,6 +3,17 @@ import { computed, ref } from 'vue'
 import { addProject, agentName, app, deleteProject, deleteSession, openPanel, orderedSessions, setConfig, show, type AgentConfig } from '../lib/app.ts'
 
 const glyph = { claude: '✳', codex: '◎', shell: '$' } as const
+const activityLabel = { working: 'Working', needs: 'Needs you', done: 'Done', idle: 'Interrupted' } as const
+
+function label(id: number) {
+  if (app.status[id] !== 'running') return 'Stopped'
+  const a = app.activity[id]
+  return a ? activityLabel[a] : 'Running'
+}
+
+/** Pinned at the top; the rows themselves never move, so ⌘1-9 stay put. */
+const needing = computed(() => orderedSessions().filter((s) => app.status[s.id] === 'running' && app.activity[s.id] === 'needs'))
+const projectName = (id: number) => app.projects.find((p) => p.id === id)?.name ?? ''
 
 async function chooseConfig(c: AgentConfig, event: Event) {
   const select = event.currentTarget as HTMLSelectElement
@@ -41,6 +52,21 @@ const shown = computed(() => new Set(app.layout.panes))
     <div class="min-h-0 flex-1 overflow-y-auto pb-3">
       <p v-if="!app.projects.length" class="px-3 py-2 text-xs text-zinc-500">Drop a folder here, or click Add.</p>
 
+      <section v-if="needing.length" class="mx-2 mt-2 rounded border border-amber-400/30 bg-amber-400/5 py-1">
+        <p class="px-2 pb-0.5 text-[11px] font-medium text-amber-300">Needs you</p>
+        <div
+          v-for="s in needing"
+          :key="s.id"
+          class="flex cursor-default items-center gap-2 px-2 py-0.5 text-zinc-200 hover:bg-amber-400/10"
+          @mousedown.prevent
+          @click="show(s.id)"
+        >
+          <span class="w-3 shrink-0 text-center text-amber-300">{{ glyph[s.agent] }}</span>
+          <span class="min-w-0 flex-1 truncate" :title="s.title">{{ s.title }}</span>
+          <span class="shrink-0 truncate text-[10px] text-zinc-500">{{ projectName(s.project_id) }}</span>
+        </div>
+      </section>
+
       <section v-for="p in app.projects" :key="p.id" class="mt-2">
         <div class="group flex items-center gap-1 px-3 py-1 text-xs text-zinc-400" :title="p.path">
           <span class="truncate font-medium">{{ p.name }}</span>
@@ -69,7 +95,7 @@ const shown = computed(() => new Set(app.layout.panes))
           <div class="min-w-0 flex-1">
             <div class="truncate" :title="s.title">{{ s.title }}</div>
             <p class="flex flex-wrap items-baseline gap-x-1.5 text-[11px] leading-4 text-zinc-400">
-              <span>{{ app.status[s.id] === 'running' ? 'Running' : 'Stopped' }}</span>
+              <span :class="label(s.id) === 'Needs you' ? 'font-medium text-amber-300' : ''">{{ label(s.id) }}</span>
               <span v-if="s.bypass" class="text-amber-300" title="This session is configured to start with permission bypass">Bypass enabled</span>
             </p>
           </div>
