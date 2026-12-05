@@ -12,6 +12,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::new()
         .commands(tauri_specta::collect_commands![
             state_load,
+            menu::menu_ready,
             layout_save,
             project_add,
             project_pick,
@@ -52,6 +53,7 @@ fn main() {
 
     tauri::Builder::default()
         .manage(PtyHost::new())
+        .manage(std::sync::Mutex::new(menu::NewSessionShortcut::default()))
         .invoke_handler(builder.invoke_handler())
         .menu(menu::build)
         .on_menu_event(|app, e| menu::forward(app, e.id().as_ref()))

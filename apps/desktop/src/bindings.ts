@@ -6,6 +6,8 @@ import type { InvokeOptions } from "@tauri-apps/api/core";
 /** Commands */
 export const commands = {
 	stateLoad: (options?: InvokeOptions) => __TAURI_INVOKE<AppState_Serialize>("state_load", undefined, options),
+	/**  Called after the project/layout restore and native menu listener registration. */
+	menuReady: (options?: InvokeOptions) => __TAURI_INVOKE<null>("menu_ready", undefined, options),
 	layoutSave: (layout: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("layout_save", { layout }, options),
 	projectAdd: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<Project>("project_add", { path }, options),
 	projectPick: (options?: InvokeOptions) => __TAURI_INVOKE<Project | null>("project_pick", undefined, options),
