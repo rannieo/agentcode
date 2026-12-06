@@ -1,6 +1,6 @@
 {
   "productName": "AgentCode",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "identifier": "dev.agentcode.desktop",
   "build": {
     "devUrl": "http://localhost:1420",

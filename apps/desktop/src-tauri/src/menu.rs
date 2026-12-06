@@ -24,6 +24,7 @@ fn key(id: &str) -> String {
             .into();
         }
         "toggle-panel" => "Backslash",
+        "review-changes" => "G",
         "copy" => "C",
         "paste" => "V",
         "quit" => "Q",
@@ -89,6 +90,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     }
     let view = SubmenuBuilder::new(app, "View")
         .item(&item("toggle-panel", "Changes and Activity")?)
+        .item(&item("review-changes", "Review Changes")?)
         .build()?;
     let mut window = SubmenuBuilder::new(app, "Window").minimize();
     if mac {
@@ -176,6 +178,7 @@ mod tests {
             "split-right",
             "split-down",
             "toggle-panel",
+            "review-changes",
             "session-1",
             "session-9",
         ];

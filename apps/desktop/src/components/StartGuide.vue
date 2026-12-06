@@ -55,8 +55,9 @@ function newSession() {
             branch and worktree, so agents don't share a checkout.
           </p>
           <p v-else class="mt-0.5 text-zinc-400">
-            Press <kbd>{{ label('\\') }}</kbd> for Changes: everything the session changed. Check the files, write a message,
-            commit, then push and open the pull request. Activity lists the agent's tool calls.
+            Press <kbd>{{ label('\\') }}</kbd> to see what the session changed, or <kbd>{{ label('G') }}</kbd> to review it by
+            keyboard: arrows pick a file, Space includes it, Tab reaches the message, Esc returns to the terminal. Then commit,
+            push and open the pull request.
           </p>
           <button
             v-if="i === 0 && !s.done"

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { xtermHandlesKey } from './keys.ts'
+import { listMove, xtermHandlesKey } from './keys.ts'
 
 type K = { key: string; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean; metaKey?: boolean }
 const code = (key: string) =>
@@ -35,9 +35,19 @@ test('macOS: only Cmd shortcuts are claimed by the app', () => {
 })
 
 test('Linux: only Ctrl+Shift app keys and Alt+digit are claimed', () => {
-  for (const key of ['t', 'o', 'w', 'd', 'e', 'c', 'v', 'q', '\\'])
+  for (const key of ['t', 'o', 'w', 'd', 'e', 'g', 'c', 'v', 'q', '\\'])
     assert.equal(xtermHandlesKey(ev({ key, ctrlKey: true, shiftKey: true }), false), false, `Ctrl+Shift+${key}`)
   for (const key of ['1', '5', '9']) assert.equal(xtermHandlesKey(ev({ key, altKey: true }), false), false, `Alt+${key}`)
   for (const k of [{ key: 'r', ctrlKey: true, shiftKey: true }, { key: '0', altKey: true }, { key: 't', metaKey: true }])
     assert.equal(xtermHandlesKey(ev(k), false), true, JSON.stringify(k))
+})
+
+test('Changes list: arrows clamp, Home/End jump, other keys ignored', () => {
+  assert.equal(listMove('ArrowDown', 0, 3), 1)
+  assert.equal(listMove('ArrowDown', 2, 3), 2)
+  assert.equal(listMove('ArrowUp', 0, 3), 0)
+  assert.equal(listMove('End', 0, 3), 2)
+  assert.equal(listMove('Home', 2, 3), 0)
+  assert.equal(listMove(' ', 1, 3), null)
+  assert.equal(listMove('ArrowDown', 0, 0), null)
 })

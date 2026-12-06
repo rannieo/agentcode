@@ -58,8 +58,10 @@ diff panel and status badges around them.
 1. **Add a project:** `+ Add`, drop a folder on the sidebar, or `⌘O`.
 2. **Start a session:** `⌘T`, pick the project, then Claude, Codex or a shell.
    In a git repo you can give it its own branch and worktree.
-3. **Review and ship:** `⌘\` opens Changes. Check files, write a message,
-   commit, then push and open the pull request.
+3. **Review and ship:** `⌘\` opens Changes; `⌘G` also moves the keyboard into
+   it. `↑`/`↓` pick a file, `Space` includes or excludes it, `PgUp`/`PgDn`
+   scroll the diff, `Tab` reaches the message box, `⌘Enter` commits and `Esc`
+   returns to the terminal. Then push and open the pull request.
 
 The app shows these steps until your first session. Help → Getting Started
 brings them back.
@@ -74,6 +76,7 @@ brings them back.
 | `⌘D` / `⇧⌘D` | `Ctrl+Shift+D` / `Ctrl+Shift+E` | Split right / down |
 | `⌘1`–`⌘9` | `Alt+1`–`Alt+9` | Jump to session |
 | `⌘\` | `Ctrl+Shift+\` | Changes and Activity panel |
+| `⌘G` | `Ctrl+Shift+G` | Review changes by keyboard |
 | `⌘C` / `⌘V` | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / paste |
 
 On Linux, plain `Ctrl` keys always go to the terminal, so `Ctrl+C`, `Ctrl+D` and

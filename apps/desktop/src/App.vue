@@ -7,7 +7,7 @@ import ProjectSidebar from './components/ProjectSidebar.vue'
 import SessionPane from './components/SessionPane.vue'
 import NewSession from './components/NewSession.vue'
 import StartGuide from './components/StartGuide.vue'
-import { addProject, app, closeFocused, copySelection, load, openPanel, pasteClipboard, pastePaths, showIndex, split, toggleSide } from './lib/app.ts'
+import { addProject, app, closeFocused, copySelection, load, openPanel, pasteClipboard, pastePaths, reviewChanges, showIndex, split, toggleSide } from './lib/app.ts'
 
 // Diff viewer, highlighter and timeline load the first time the panel opens (perf rule 8).
 const SidePanel = defineAsyncComponent(() => import('./components/SidePanel.vue'))
@@ -21,6 +21,7 @@ function onMenu(id: string) {
   else if (id === 'split-right') void split('row')
   else if (id === 'split-down') void split('col')
   else if (id === 'toggle-panel') toggleSide()
+  else if (id === 'review-changes') reviewChanges()
   else if (id === 'show-guide') {
     app.panel = null
     app.guide = true

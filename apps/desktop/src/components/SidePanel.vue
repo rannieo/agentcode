@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { app, focusedSession, type Side } from '../lib/app.ts'
+import { app, focusedSession, focusPane, type Side } from '../lib/app.ts'
 import ChangesTab from './ChangesTab.vue'
 import ActivityTab from './ActivityTab.vue'
 
@@ -32,7 +32,14 @@ function resize(e: PointerEvent) {
 </script>
 
 <template>
-  <aside class="relative flex shrink-0 flex-col border-l border-zinc-800 text-xs text-zinc-300" :style="{ width: `${dragWidth ?? side.width}px` }">
+  <!-- Esc anywhere in the panel hands the keyboard back to the terminal (drafts are kept).
+       prevent: WebKit follows Esc's keydown with a keypress, which would land in the newly
+       focused terminal and reach the CLI (Esc interrupts Claude). -->
+  <aside
+    class="relative flex shrink-0 flex-col border-l border-zinc-800 text-xs text-zinc-300"
+    :style="{ width: `${dragWidth ?? side.width}px` }"
+    @keydown.esc.stop.prevent="focusPane(app.layout.focus)"
+  >
     <div class="absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize" @pointerdown.prevent="resize" />
     <header class="flex items-center gap-1 border-b border-zinc-800 px-2 py-1.5">
       <button

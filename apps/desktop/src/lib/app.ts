@@ -23,6 +23,8 @@ export const app = reactive({
   layout: { panes: [null], dir: 'row', focus: 0, side: defaultSide() } as Layout,
   /** New-session panel; projectId preselects a project, skipProject jumps to the agent step. */
   panel: null as null | { projectId: number | null; skipProject: boolean },
+  /** ⌘G asked for keyboard focus in the Changes list; ChangesTab takes it once its files load. */
+  review: false,
   /** Help → Getting Started reopened the guide (it also shows while there are no sessions). */
   guide: false,
   error: '',
@@ -163,6 +165,14 @@ export const focusedSession = () => app.layout.panes[app.layout.focus] ?? null
 
 export function toggleSide() {
   app.layout.side.open = !app.layout.side.open
+}
+
+/** ⌘G: open the panel on Changes and move keyboard focus into its file list. */
+export function reviewChanges() {
+  if (focusedSession() === null) return
+  app.layout.side.open = true
+  app.layout.side.tab = 'changes'
+  app.review = true
 }
 
 /** `branch`: a new worktree on that branch. Returns git's error, if any, for the panel to show. */
