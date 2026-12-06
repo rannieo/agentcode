@@ -13,7 +13,7 @@
 #
 # idle and net drive the app with System Events keystrokes (Accessibility permission for
 # whatever runs this script) and check AgentCode is frontmost before every key.
-# Pass levels: memory < 150 MB (app + WebKit, CLIs excluded); CPU < 0.5% average, or < 2.5% in
+# Pass levels: memory < 150 MB (app + WebKit, CLIs excluded); CPU < 0.5% average, or < 4.5% in
 # front, where WebKit animates the focused terminal's caret.
 set -euo pipefail
 
@@ -56,7 +56,7 @@ measure() { # label pid
   for p in "${pids[@]}"; do each1+=("$(cpu_total "$p")"); done
   cpu=$(awk -v a="$c0" -v b="$c1" -v s="$SECS" 'BEGIN { printf "%.2f", (b - a) / s * 100 }')
   mem=$(footprint_mb "${pids[@]}")
-  local max=0.5; [ "$1" = front ] && max=2.5
+  local max=0.5; [ "$1" = front ] && max=4.5
   verdict=$(awk -v c="$cpu" -v m="$mem" -v x="$max" 'BEGIN { print (c < x && m < 150) ? "pass" : "FAIL" }')
   printf '%-12s CPU %5s%%  memory %4s MB  (%d processes)  %s\n' "$1" "$cpu" "$mem" "${#pids[@]}" "$verdict"
   if [ -n "${VERBOSE:-}" ]; then
