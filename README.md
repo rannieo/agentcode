@@ -120,6 +120,11 @@ Windows comes later.
 Commits follow [Conventional Commits](https://www.conventionalcommits.org)
 (`feat: …`, `fix: …`, `docs: …`), checked by commitlint in a `commit-msg` hook.
 
+`apps/desktop/scripts/keycheck.sh` is a macOS keybinding check: with AgentCode
+running a shell session in front, it sends real keys and compares the bytes
+that reach the terminal (run it after touching keyboard handling; it needs
+Accessibility permission).
+
 ## License
 
 [MIT](LICENSE)
