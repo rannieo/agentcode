@@ -1,6 +1,6 @@
 # AgentCode
 
-A small macOS app for running coding agents side by side. It runs the real
+A small desktop app (macOS and Linux) for running coding agents side by side. It runs the real
 [Claude Code](https://docs.anthropic.com/en/docs/claude-code) and
 [Codex](https://github.com/openai/codex) CLIs in terminal panes, so every
 keybinding, slash command and permission prompt works exactly as it does in
@@ -23,6 +23,9 @@ diff panel and status badges around them.
 - **Changes panel.** Every file changed since the session's base commit, with
   unified or split diffs and syntax highlighting. It refreshes from file-system
   events while open and costs nothing when closed.
+- **Commit, push, pull request.** Check the files to commit, write the message,
+  commit. Push or publish the branch, then open its pull request through `gh`
+  (or GitHub's compare page). Your own git hooks and credentials apply.
 - **Activity timeline.** Tool calls read from each CLI's own transcript or
   rollout file. AgentCode stores none of it.
 - **Status badges.** Running, done and "needs you", from Claude hooks passed per
@@ -33,11 +36,15 @@ diff panel and status badges around them.
 
 ![Changes panel next to a shell session](docs/media/changes.png)
 
-<img src="docs/media/delete-choice.png" width="480" alt="Delete choice for a worktree session">
+<p>
+  <img src="docs/media/commit.png" width="300" alt="Commit box with one file left unchecked">
+  <img src="docs/media/delete-choice.png" width="420" alt="Delete choice for a worktree session">
+</p>
 
 ## Trust
 
-- The app makes no network calls. Only the CLIs (and git, when you push) do.
+- The app makes no network calls. Only the CLIs do, plus git, gh and your
+  browser when you push or open a pull request.
 - No telemetry, no update checks, no remote fonts. The webview runs under a
   strict CSP.
 - It never edits `~/.claude/settings.json` or `~/.codex/config.toml`. Hooks and
@@ -48,34 +55,51 @@ diff panel and status badges around them.
 
 ## Shortcuts
 
-| Keys | Action |
-| --- | --- |
-| `⌘T` | New session |
-| `⌘O` | Add project |
-| `⌘W` | Close session |
-| `⌘D` / `⇧⌘D` | Split right / down |
-| `⌘1`–`⌘9` | Jump to session |
-| `⌘\` | Changes and Activity panel |
+| macOS | Linux | Action |
+| --- | --- | --- |
+| `⌘T` | `Ctrl+Shift+T` | New session |
+| `⌘O` | `Ctrl+Shift+O` | Add project |
+| `⌘W` | `Ctrl+Shift+W` | Close session |
+| `⌘D` / `⇧⌘D` | `Ctrl+Shift+D` / `Ctrl+Shift+E` | Split right / down |
+| `⌘1`–`⌘9` | `Alt+1`–`Alt+9` | Jump to session |
+| `⌘\` | `Ctrl+Shift+\` | Changes and Activity panel |
+| `⌘C` / `⌘V` | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / paste |
+
+On Linux, plain `Ctrl` keys always go to the terminal, so `Ctrl+C`, `Ctrl+D` and
+`Ctrl+W` keep working in the CLIs.
+
+## Install
+
+Download from [Releases](https://github.com/rannieo/agentcode/releases/latest).
+Install `claude` and/or `codex` separately.
+
+- **macOS** (Apple silicon and Intel): open the `.dmg` and drag AgentCode to
+  Applications. Builds aren't signed yet, so macOS blocks the first launch.
+  Allow it once in System Settings → Privacy & Security → Open Anyway, or run
+  `xattr -dr com.apple.quarantine /Applications/AgentCode.app`.
+- **Linux** (x86_64 and arm64): the AppImage (`chmod +x`, then run it) or the
+  `.deb` (`sudo apt install ./AgentCode_*.deb`). Needs WebKitGTK 4.1, which
+  current Ubuntu, Debian and Fedora releases ship.
 
 ## Build
 
-Requirements: macOS, Xcode Command Line Tools, stable Rust, Node 22+ and pnpm
-(`corepack enable`). Install `claude` and/or `codex` separately.
+Requirements: stable Rust, Node 22+ and pnpm (`corepack enable`). On macOS, the
+Xcode Command Line Tools. On Linux, the WebKitGTK and GTK development packages
+(Debian/Ubuntu: `libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libxdo-dev build-essential`).
 
 ```sh
 pnpm install        # also points git at .githooks for commit linting
 pnpm dev            # run in development
-pnpm build          # release .app in target/release/bundle/macos
+pnpm build          # release bundle in target/release/bundle
 pnpm check          # clippy, cargo tests, vue-tsc, eslint, frontend tests
 ```
 
-There are no signed releases yet; build from source.
-
 ## Status
 
-Early and personal. Projects, sessions, splits, the observer, worktrees, diffs
-and activity work today. Commit, push and PR from the app, settings, and
-packaging are next.
+Early (v0.x). Projects, sessions, splits, status badges, worktrees, diffs,
+activity, and commit/push/PR work today. Next: acceptance tests for idle power,
+memory and process cleanup, then settings, a command palette and theming.
+Windows comes later.
 
 ## Contributing
 

@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgentCode: Claude Code and Codex, side by side</title>
+  <meta name="description" content="AgentCode is a small open-source desktop app that runs the real Claude Code and Codex CLIs in terminal panes, with a git worktree per session, a live diff panel and status badges. No network calls, no telemetry.">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#111214">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <link rel="canonical" href="https://rannieo.github.io/agentcode/">
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
+  <link rel="apple-touch-icon" href="assets/icon.png">
+  <link rel="stylesheet" href="style.css">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="AgentCode">
+  <meta property="og:title" content="AgentCode: Claude Code and Codex, side by side">
+  <meta property="og:description" content="A small desktop app that runs the real coding agent CLIs in terminal panes, with a worktree per session and a live diff. Open source, MIT.">
+  <meta property="og:url" content="https://rannieo.github.io/agentcode/">
+  <meta property="og:image" content="https://rannieo.github.io/agentcode/assets/changes.png">
+  <meta property="og:image:width" content="1600">
+  <meta property="og:image:height" content="956">
+  <meta property="og:image:alt" content="AgentCode with a shell session on the left and the Changes panel showing a diff on the right">
+  <meta name="twitter:card" content="summary_large_image">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap header-row">
+      <a class="brand" href="./" aria-label="AgentCode home">
+        <img src="assets/icon.png" alt="" width="28" height="28">
+        <span>AgentCode</span>
+      </a>
+      <nav aria-label="Main">
+        <ul class="nav">
+          <li class="nav-hide"><a href="#features">Features</a></li>
+          <li class="nav-hide"><a href="#privacy">Privacy</a></li>
+          <li class="nav-hide"><a href="#install">Install</a></li>
+          <li><a class="nav-gh" href="https://github.com/rannieo/agentcode">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="wrap hero-copy">
+        <p class="pill"><span class="dot" aria-hidden="true"></span>v0.1.0 pre-release · Open source, MIT</p>
+        <h1 id="hero-title">Run Claude Code and Codex side by side.</h1>
+        <p class="lede">
+          AgentCode is a small desktop app that runs the real CLIs in terminal panes.
+          Around them it keeps your projects, gives each session its own git worktree,
+          shows a live diff and tells you when an agent is waiting on you.
+        </p>
+        <div class="actions">
+          <a class="btn btn-primary" href="https://github.com/rannieo/agentcode/releases/latest">
+            <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16"><path d="M8 1.5v9m0 0L4.5 7M8 10.5 11.5 7M2.5 13.5h11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            Download
+          </a>
+          <a class="btn btn-ghost" href="https://github.com/rannieo/agentcode">View on GitHub</a>
+        </div>
+        <p class="platforms">macOS and Linux. Windows later.</p>
+      </div>
+
+      <div class="wrap wrap-wide">
+        <figure class="shot shot-hero">
+          <picture>
+            <source srcset="assets/worktree-flow-still.png" media="(prefers-reduced-motion: reduce)">
+            <img src="assets/worktree-flow.gif" width="1100" height="657"
+                 alt="Starting a new session on its own branch and worktree, running a command in it, and the Changes panel filling in with the resulting diff">
+          </picture>
+        </figure>
+      </div>
+    </section>
+
+    <section id="features" class="section" aria-labelledby="features-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Features</p>
+          <h2 id="features-title">The terminal you already use, with the parts it doesn't have.</h2>
+          <p class="section-lede">Nothing is re-implemented or wrapped. Every keybinding, slash command and permission prompt works the way it does in your own terminal.</p>
+        </div>
+
+        <ul class="grid" role="list">
+          <li class="cell">
+            <p class="num">01</p>
+            <h3>The real CLIs</h3>
+            <p><code>claude</code>, <code>codex</code> or your login shell, each in its own PTY, exactly as installed on your machine.</p>
+          </li>
+          <li class="cell">
+            <p class="num">02</p>
+            <h3>Projects and splits</h3>
+            <p>A sidebar of folders and their sessions. Split panes, jump with <kbd>⌘1</kbd>–<kbd>⌘9</kbd> (<kbd>Alt+1</kbd>–<kbd>9</kbd> on Linux). Hidden sessions buffer output instead of rendering it.</p>
+          </li>
+          <li class="cell">
+            <p class="num">03</p>
+            <h3>A worktree per session</h3>
+            <p>Optionally start a session on a new branch in its own git worktree, so agents working in parallel don't share a checkout.</p>
+          </li>
+          <li class="cell">
+            <p class="num">04</p>
+            <h3>Changes panel</h3>
+            <p>Every file changed since the session's base commit, in unified or split view with syntax highlighting. It refreshes while open and costs nothing when closed.</p>
+          </li>
+          <li class="cell">
+            <p class="num">05</p>
+            <h3>Activity timeline</h3>
+            <p>Tool calls read from each CLI's own transcript. AgentCode reads them and stores none of it.</p>
+          </li>
+          <li class="cell">
+            <p class="num">06</p>
+            <h3>Status badges</h3>
+            <p>Running, done and <span class="needs">needs you</span>, so you can leave an agent working and come back when it asks.</p>
+          </li>
+        </ul>
+        <p class="next"><span class="tag">Git</span> Check the files to commit, write the message, push, and open the pull request from the Changes panel. Only git, gh and your browser go online, and only when you click.</p>
+      </div>
+    </section>
+
+    <section class="section section-tight" aria-labelledby="diff-title">
+      <div class="wrap">
+        <div class="split">
+          <div class="split-copy">
+            <p class="eyebrow">Changes</p>
+            <h2 id="diff-title">See what the agent changed while it works.</h2>
+            <p>The panel sits next to the session and lists each added or modified file with its line counts. Pick a file to read the diff. <kbd>⌘\</kbd> (<kbd>Ctrl+Shift+\</kbd> on Linux) opens and closes it.</p>
+          </div>
+        </div>
+        <figure class="shot shot-wide">
+          <img src="assets/changes.png" width="1600" height="956" loading="lazy" decoding="async"
+               alt="AgentCode window: projects sidebar on the left, a shell session running tests in the middle, and the Changes panel on the right showing a diff of src/units.ts">
+        </figure>
+
+        <div class="split split-reverse">
+          <figure class="shot shot-small">
+            <img src="assets/delete-choice.png" width="960" height="700" loading="lazy" decoding="async"
+                 alt="Delete menu for a worktree session with three options: keep worktree and branch, delete worktree and keep branch, or delete worktree and branch. The last two warn about 1 uncommitted file and 1 commit only on this branch.">
+          </figure>
+          <div class="split-copy">
+            <p class="eyebrow">Worktrees</p>
+            <h2>Clean up without losing work.</h2>
+            <p>When you delete a worktree session you choose what goes: keep everything, remove the worktree, or remove the worktree and its branch.</p>
+            <p>Before anything is removed, AgentCode points out uncommitted files and commits that exist only on that branch.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="privacy" class="section" aria-labelledby="privacy-title">
+      <div class="wrap">
+        <div class="rows">
+          <div class="rows-head">
+            <p class="eyebrow">Privacy</p>
+            <h2 id="privacy-title">The app itself never talks to the network.</h2>
+            <p>Only the CLIs you run reach their own services, and git when you push.</p>
+          </div>
+          <ul class="row-list" role="list">
+            <li><span class="check" aria-hidden="true"></span><div><strong>No network calls.</strong> No telemetry, no update checks, no remote fonts. The webview runs under a strict content security policy.</div></li>
+            <li><span class="check" aria-hidden="true"></span><div><strong>Your CLI config stays yours.</strong> It never edits <code>~/.claude/settings.json</code> or <code>~/.codex/config.toml</code>. Hooks and flags are passed per session.</div></li>
+            <li><span class="check" aria-hidden="true"></span><div><strong>Only what you asked for.</strong> Permission-bypass flags are used only in sessions where you turned them on. It signals only processes it started.</div></li>
+            <li><span class="check" aria-hidden="true"></span><div><strong>Delete means delete.</strong> Rows are removed and the database is vacuumed.</div></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section id="install" class="section" aria-labelledby="install-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Install</p>
+          <h2 id="install-title">Get AgentCode</h2>
+          <p class="section-lede">This is an early release. Install <code>claude</code> and/or <code>codex</code> separately; AgentCode runs whichever you have.</p>
+        </div>
+
+        <div class="install">
+          <article class="platform">
+            <div class="platform-head">
+              <h3>macOS</h3>
+              <a class="btn btn-small" href="https://github.com/rannieo/agentcode/releases/latest">Download .dmg</a>
+            </div>
+            <div class="platform-body">
+              <p>Open the <code>.dmg</code> and drag AgentCode to Applications. The build isn't signed yet, so macOS blocks the first launch. Allow it once in <strong>System Settings → Privacy &amp; Security → Open Anyway</strong>, or run:</p>
+              <pre><code>xattr -dr com.apple.quarantine /Applications/AgentCode.app</code></pre>
+            </div>
+          </article>
+
+          <article class="platform">
+            <div class="platform-head">
+              <h3>Linux</h3>
+              <a class="btn btn-small" href="https://github.com/rannieo/agentcode/releases/latest">Download</a>
+            </div>
+            <div class="platform-body">
+              <p>An AppImage and a <code>.deb</code>, each for x86_64 and arm64. Pick the file for your machine on the release page.</p>
+              <pre><code><span class="c"># AppImage</span>
+chmod +x AgentCode_*.AppImage
+./AgentCode_*.AppImage
+
+<span class="c"># Debian, Ubuntu</span>
+sudo apt install ./AgentCode_*.deb</code></pre>
+            </div>
+          </article>
+
+          <article class="platform">
+            <div class="platform-head">
+              <h3>From source</h3>
+              <a class="btn btn-small" href="https://github.com/rannieo/agentcode#build">Build notes</a>
+            </div>
+            <div class="platform-body">
+              <p>Needs stable Rust, Node 22+ and pnpm (<code>corepack enable</code>). On macOS, also the Xcode Command Line Tools.</p>
+              <pre><code>git clone https://github.com/rannieo/agentcode
+cd agentcode
+pnpm install &amp;&amp; pnpm build</code></pre>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-row">
+      <div class="brand brand-footer">
+        <img src="assets/icon.png" alt="" width="22" height="22">
+        <span>AgentCode</span>
+      </div>
+      <p class="footer-meta">Built with Tauri, Vue, Rust and xterm.js. Released under the <a href="https://github.com/rannieo/agentcode/blob/main/LICENSE">MIT License</a>.</p>
+      <ul class="footer-links" role="list">
+        <li><a href="https://github.com/rannieo/agentcode">GitHub</a></li>
+        <li><a href="https://github.com/rannieo/agentcode/releases">Releases</a></li>
+        <li><a href="https://github.com/rannieo/agentcode/issues">Issues</a></li>
+      </ul>
+    </div>
+  </footer>
+</body>
+</html>
