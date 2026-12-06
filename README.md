@@ -139,3 +139,6 @@ Accessibility permission).
 ## License
 
 [MIT](LICENSE)
+
+The bundled JetBrains Mono font is under the [SIL Open Font License
+1.1](apps/desktop/src/assets/fonts/OFL.txt).

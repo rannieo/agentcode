@@ -49,7 +49,7 @@ export class TermView {
       cursorBlink: false, // perf rule 1: a blinking cursor repaints forever
       macOptionIsMeta: opts.optionAsMeta,
       macOptionClickForcesSelection: true,
-      fontFamily: 'Menlo, ui-monospace, monospace', // Note: system font until bundled fonts land (step 8)
+      fontFamily: '"JetBrains Mono", Menlo, ui-monospace, monospace',
       fontSize: 13,
       lineHeight: 1,
       scrollback: 10_000,
@@ -73,6 +73,8 @@ export class TermView {
     onExit: (code: number) => void,
     optionAsMeta: boolean,
   ): Promise<TermView> {
+    // xterm measures the cell size once at open: the bundled font must be loaded by then.
+    await document.fonts.load('13px "JetBrains Mono"')
     const v = new TermView({ optionAsMeta })
     host.replaceChildren(v.el)
     v.term.open(v.el)

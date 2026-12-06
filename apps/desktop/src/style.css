@@ -1,6 +1,20 @@
 @import "tailwindcss";
 
+/* JetBrains Mono 2.304 (SIL OFL 1.1, assets/fonts/OFL.txt), bundled: no remote fonts. The full
+   release font, because the npm subsets leave out box-drawing and block characters. */
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("./assets/fonts/JetBrainsMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("./assets/fonts/JetBrainsMono-Bold.woff2") format("woff2");
+  font-weight: 700;
+}
+
 @theme {
+  --font-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
   --color-bg: #111214;
   --color-fg: #d4d4d8;
   --color-muted: #71717a;
