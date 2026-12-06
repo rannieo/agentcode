@@ -201,6 +201,10 @@ export class TermView {
     this.term.focus()
   }
 
+  selection(): string {
+    return this.term.getSelection()
+  }
+
   /** Kills the PTY's process group (if alive) and frees the terminal. */
   dispose() {
     this.disposed = true

@@ -26,6 +26,22 @@ pub struct FileChange {
     /// None for binary files.
     pub added: Option<u32>,
     pub removed: Option<u32>,
+    /// Not committed yet: it can be checked and committed. A worktree session also lists
+    /// files already committed on its branch since the base.
+    pub dirty: bool,
+}
+
+/// Where the checked-out branch stands against its remote.
+#[derive(Debug, Default, PartialEq, serde::Serialize, specta::Type)]
+pub struct BranchState {
+    /// None when HEAD is detached.
+    pub branch: Option<String>,
+    /// e.g. `origin/feat-x`; None before the first push.
+    pub upstream: Option<String>,
+    /// Commits the upstream doesn't have yet (0 without an upstream).
+    pub ahead: u32,
+    /// Where Push sends it: the upstream's remote, else `origin`, else the only remote.
+    pub remote: Option<String>,
 }
 
 /// Runs `git` with the given environment (the user's login env, so PATH finds their git).
@@ -204,6 +220,7 @@ impl<'a> Git<'a> {
                     status: letters.get(path).cloned().unwrap_or_else(|| "M".into()),
                     added: added.parse().ok(),
                     removed: removed.parse().ok(),
+                    dirty: false,
                 });
             }
         }
@@ -215,10 +232,128 @@ impl<'a> Git<'a> {
                 status: "?".into(),
                 removed: added.map(|_| 0),
                 added,
+                dirty: true,
             });
+        }
+        // Uncommitted = differs from HEAD. A file reverted to the base content after a
+        // commit is uncommitted but has no diff from base: list it with zero counts.
+        let status = self.run(
+            root,
+            &[
+                "status",
+                "--porcelain",
+                "-z",
+                "--no-renames",
+                "--untracked-files=no",
+            ],
+        )?;
+        for entry in status.split('\0').filter(|e| e.len() > 3) {
+            let (xy, path) = entry.split_at(3);
+            match files.iter_mut().find(|f| f.path == path) {
+                Some(f) => f.dirty = true,
+                None => files.push(FileChange {
+                    path: path.to_owned(),
+                    status: xy.trim().chars().next().unwrap_or('M').to_string(),
+                    added: Some(0),
+                    removed: Some(0),
+                    dirty: true,
+                }),
+            }
         }
         files.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(files)
+    }
+
+    /// The checked-out branch's name; None when HEAD is detached.
+    pub fn current_branch(&self, dir: &Path) -> Option<String> {
+        let out = self
+            .run_ok(dir, &["symbolic-ref", "--short", "-q", "HEAD"], &[0, 1])
+            .ok()?;
+        Some(out.trim().to_owned()).filter(|b| !b.is_empty())
+    }
+
+    /// Commits exactly `files` (paths from `changes`), whatever else is staged. Runs the
+    /// user's hooks; a failing hook's message comes back as the error.
+    pub fn commit(&self, root: &Path, files: &[String], message: &str) -> Result<()> {
+        if message.trim().is_empty() {
+            return Err("Write a commit message first.".into());
+        }
+        if files.is_empty() {
+            return Err("Check at least one file.".into());
+        }
+        for f in files {
+            in_repo(f)?;
+        }
+        let paths: Vec<&str> = files.iter().map(String::as_str).collect();
+        // `add -A` picks up new and deleted files; `commit -- <paths>` leaves other staged
+        // work out of this commit.
+        self.run(root, &[&["add", "-A", "--"][..], &paths].concat())?;
+        self.run(
+            root,
+            &[&["commit", "-q", "-m", message, "--"][..], &paths].concat(),
+        )
+        .map(drop)
+    }
+
+    pub fn branch_state(&self, root: &Path) -> Result<BranchState> {
+        let Some(branch) = self.current_branch(root) else {
+            return Ok(BranchState::default());
+        };
+        let upstream = self
+            .run(
+                root,
+                &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+            )
+            .ok()
+            .map(|u| u.trim().to_owned());
+        let ahead = match &upstream {
+            Some(_) => self
+                .run(root, &["rev-list", "--count", "@{u}..HEAD"])?
+                .trim()
+                .parse()
+                .unwrap_or(0),
+            None => 0,
+        };
+        let key = format!("branch.{branch}.remote");
+        let remote = match self.run(root, &["config", "--get", &key]) {
+            Ok(r) => Some(r.trim().to_owned()),
+            Err(_) => {
+                let remotes = self.run(root, &["remote"])?;
+                let names: Vec<&str> = remotes.lines().collect();
+                names
+                    .iter()
+                    .find(|r| **r == "origin")
+                    .or(names.first().filter(|_| names.len() == 1))
+                    .map(|r| r.to_string())
+            }
+        };
+        Ok(BranchState {
+            branch: Some(branch),
+            upstream,
+            ahead,
+            remote,
+        })
+    }
+
+    /// Pushes the checked-out branch, setting its upstream on the first push.
+    pub fn push(&self, root: &Path) -> Result<()> {
+        let st = self.branch_state(root)?;
+        let branch = st.branch.ok_or("Not on a branch.")?;
+        if st.upstream.is_some() {
+            return self.run(root, &["push", "-q"]).map(drop);
+        }
+        let remote = st
+            .remote
+            .ok_or("This repository has no remote to push to.")?;
+        self.run(root, &["push", "-q", "-u", &remote, &branch])
+            .map(drop)
+    }
+
+    pub fn remote_url(&self, root: &Path, remote: &str) -> Result<String> {
+        Ok(self
+            .run(root, &["remote", "get-url", remote])?
+            .trim()
+            .to_owned())
     }
 
     /// Unified patch for one file from `changes`. New files diff against nothing.
@@ -229,10 +364,7 @@ impl<'a> Git<'a> {
         path: &str,
         untracked: bool,
     ) -> Result<String> {
-        let p = Path::new(path);
-        if p.is_absolute() || p.components().any(|c| c == Component::ParentDir) {
-            return Err(format!("not a path in this repository: {path}"));
-        }
+        in_repo(path)?;
         let common = ["--no-color", "--no-ext-diff", "--no-textconv"];
         if untracked {
             let args = [
@@ -248,6 +380,37 @@ impl<'a> Git<'a> {
             self.run(root, &args)
         }
     }
+}
+
+/// A path from `changes`: relative and inside the repository.
+fn in_repo(path: &str) -> Result<()> {
+    let p = Path::new(path);
+    if path.is_empty() || p.is_absolute() || p.components().any(|c| c == Component::ParentDir) {
+        return Err(format!("not a path in this repository: {path}"));
+    }
+    Ok(())
+}
+
+/// GitHub's "open a pull request" page for `head` into `base` (None: the default branch).
+/// None when the remote isn't on github.com.
+pub fn github_compare_url(remote_url: &str, base: Option<&str>, head: &str) -> Option<String> {
+    let rest = remote_url
+        .strip_prefix("git@github.com:")
+        .or_else(|| remote_url.strip_prefix("ssh://git@github.com/"))
+        .or_else(|| remote_url.strip_prefix("https://github.com/"))?;
+    let repo = rest.trim_end_matches('/').trim_end_matches(".git");
+    if repo.split('/').count() != 2 || repo.contains(char::is_whitespace) {
+        return None;
+    }
+    // Branch names may hold `#` or `%`, which a URL would misread.
+    let enc = |b: &str| b.replace('%', "%25").replace('#', "%23");
+    let range = match base {
+        Some(b) => format!("{}...{}", enc(b), enc(head)),
+        None => enc(head),
+    };
+    Some(format!(
+        "https://github.com/{repo}/compare/{range}?expand=1"
+    ))
 }
 
 /// Lines in a text file; None if it looks binary (a NUL in the first 8 KB, as git checks).
@@ -350,6 +513,12 @@ mod tests {
                 ("new.rs", "?", Some(1), Some(0)),
             ]
         );
+        let dirty: Vec<_> = files
+            .iter()
+            .filter(|f| f.dirty)
+            .map(|f| f.path.as_str())
+            .collect();
+        assert_eq!(dirty, ["a.txt", "blob.bin", "gone.txt", "new.rs"]);
         let patch = git.file_diff(&wt, &base, "a.txt", false).unwrap();
         assert!(patch.contains("-two\n+2\n+3\n+four"), "{patch}");
         let patch = git.file_diff(&wt, &base, "new.rs", true).unwrap();
@@ -380,5 +549,96 @@ mod tests {
         git.remove_worktree(&repo, &wt, false).unwrap();
         git.delete_branch(&repo, "y", false).unwrap();
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn commit_checked_files_then_push() {
+        let (root, env) = setup();
+        let git = Git::new(&env);
+        let repo = root.join("repo");
+        let sh = |dir: &Path, args: &[&str]| git.run(dir, args).unwrap();
+        sh(&root, &["init", "-q", "--bare", "-b", "main", "remote.git"]);
+        sh(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("keep.txt"), "k\n").unwrap();
+        std::fs::write(repo.join("gone.txt"), "g\n").unwrap();
+        sh(&repo, &["add", "."]);
+        sh(&repo, &["commit", "-qm", "init"]);
+        assert_eq!(git.current_branch(&repo).as_deref(), Some("main"));
+        let st = git.branch_state(&repo).unwrap();
+        assert_eq!((st.upstream, st.remote), (None, None), "no remote yet");
+        assert!(git.push(&repo).unwrap_err().contains("no remote"));
+        let url = root.join("remote.git");
+        sh(&repo, &["remote", "add", "origin", url.to_str().unwrap()]);
+
+        // Checked: a new file and a deletion. Unchecked: an edit, plus something the agent
+        // staged itself. Only the checked two land in the commit.
+        std::fs::write(repo.join("new.txt"), "n\n").unwrap();
+        std::fs::remove_file(repo.join("gone.txt")).unwrap();
+        std::fs::write(repo.join("keep.txt"), "changed\n").unwrap();
+        std::fs::write(repo.join("staged.txt"), "s\n").unwrap();
+        sh(&repo, &["add", "staged.txt"]);
+        assert!(
+            git.commit(&repo, &["new.txt".into()], " ").is_err(),
+            "empty message"
+        );
+        assert!(git.commit(&repo, &[], "x").is_err(), "nothing checked");
+        assert!(git.commit(&repo, &["../x".into()], "x").is_err());
+        git.commit(
+            &repo,
+            &["new.txt".into(), "gone.txt".into()],
+            "feat: add new",
+        )
+        .unwrap();
+        let shown = sh(&repo, &["show", "--name-status", "--format=%s", "HEAD"]);
+        assert_eq!(shown.trim(), "feat: add new\n\nD\tgone.txt\nA\tnew.txt");
+        let left = sh(&repo, &["status", "--porcelain"]);
+        assert_eq!(
+            left, " M keep.txt\nA  staged.txt\n",
+            "the rest is untouched"
+        );
+
+        let st = git.branch_state(&repo).unwrap();
+        assert_eq!(
+            (st.upstream.as_deref(), st.remote.as_deref()),
+            (None, Some("origin"))
+        );
+        git.push(&repo).unwrap();
+        let st = git.branch_state(&repo).unwrap();
+        assert_eq!((st.upstream.as_deref(), st.ahead), (Some("origin/main"), 0));
+        sh(&repo, &["commit", "-qm", "more"]); // staged.txt
+        assert_eq!(git.branch_state(&repo).unwrap().ahead, 1);
+        git.push(&repo).unwrap();
+        assert_eq!(git.branch_state(&repo).unwrap().ahead, 0);
+        assert_eq!(
+            git.remote_url(&repo, "origin").unwrap(),
+            url.to_str().unwrap()
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn github_compare_urls() {
+        let want = Some("https://github.com/o/r/compare/main...feat/x?expand=1".to_owned());
+        for remote in [
+            "git@github.com:o/r.git",
+            "https://github.com/o/r.git",
+            "https://github.com/o/r",
+            "ssh://git@github.com/o/r.git",
+        ] {
+            assert_eq!(
+                github_compare_url(remote, Some("main"), "feat/x"),
+                want,
+                "{remote}"
+            );
+        }
+        assert_eq!(
+            github_compare_url("git@github.com:o/r.git", None, "a#1").as_deref(),
+            Some("https://github.com/o/r/compare/a%231?expand=1")
+        );
+        assert_eq!(
+            github_compare_url("git@gitlab.com:o/r.git", None, "x"),
+            None
+        );
+        assert_eq!(github_compare_url("/tmp/remote.git", None, "x"), None);
     }
 }

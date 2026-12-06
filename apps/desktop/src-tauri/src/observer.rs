@@ -45,7 +45,24 @@ pub enum Signal {
 /// Every Claude hook runs this. The first line names our session (the env survives
 /// `/clear`, the payload's session_id doesn't); always exits 0 with no output, so it can't
 /// block or steer Claude. `-w 1`: at most 1s if AgentCode hangs.
+#[cfg(target_os = "macos")]
 const HOOK_COMMAND: &str = r#"{ printf '%s\n' "$AGENTCODE_SESSION"; cat; } | /usr/bin/nc -w 1 -U "$AGENTCODE_SOCK" >/dev/null 2>&1; exit 0"#;
+
+/// Linux has no dependable `nc -U`: AgentCode's own executable forwards the payload
+/// (`--hook`, see `forward_hook`), exiting before any GUI starts.
+#[cfg(target_os = "linux")]
+const HOOK_COMMAND: &str = r#""$AGENTCODE_EXE" --hook >/dev/null 2>&1; exit 0"#;
+
+/// `agentcode --hook`: what `nc` does on macOS. The session line, then the payload from
+/// stdin, to our socket; at most 1s if AgentCode hangs.
+pub fn forward_hook(session: &str, sock: &Path, mut payload: impl Read) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut s = std::os::unix::net::UnixStream::connect(sock)?;
+    s.set_write_timeout(Some(Duration::from_secs(1)))?;
+    writeln!(s, "{session}")?;
+    std::io::copy(&mut payload, &mut s)?;
+    Ok(())
+}
 
 /// Inline JSON for Claude's own `--settings` flag (the "flag" settings source; adds to the
 /// user's hooks, writes nothing).
@@ -635,6 +652,7 @@ fn reveal<R: Runtime>(app: &AppHandle<R>, id: u32) {
 }
 
 /// macOS's own notification center (UNUserNotificationCenter), no plugin.
+#[cfg(target_os = "macos")]
 mod notice {
     use block2::{DynBlock, RcBlock};
     use objc2::rc::Retained;
@@ -744,6 +762,98 @@ mod notice {
     }
 }
 
+/// The desktop's notification service (org.freedesktop.Notifications) over D-Bus, through
+/// gio (already in the tree). Click (the "default" action) focuses the session.
+#[cfg(target_os = "linux")]
+mod notice {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    use gio::prelude::*;
+    use gio::{DBusCallFlags, DBusConnection, DBusSignalFlags};
+    use gtk::glib::{Variant, VariantTy};
+
+    pub type Reveal = Box<dyn Fn(u32)>;
+
+    const NAME: &str = "org.freedesktop.Notifications";
+    const PATH: &str = "/org/freedesktop/Notifications";
+
+    /// Server notification id -> session, and session -> its latest notification (replaced).
+    #[derive(Default)]
+    struct Ids {
+        session_of: HashMap<u32, u32>,
+        latest: HashMap<u32, u32>,
+    }
+
+    fn ids() -> &'static Mutex<Ids> {
+        static IDS: OnceLock<Mutex<Ids>> = OnceLock::new();
+        IDS.get_or_init(Mutex::default)
+    }
+
+    fn bus() -> Option<DBusConnection> {
+        gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).ok()
+    }
+
+    /// Runs on the main thread (setup), so clicks arrive on the GTK main loop.
+    pub fn init(reveal: Reveal) {
+        let Some(bus) = bus() else { return };
+        #[allow(deprecated)]
+        bus.signal_subscribe(
+            Some(NAME),
+            Some(NAME),
+            Some("ActionInvoked"),
+            Some(PATH),
+            None,
+            DBusSignalFlags::NONE,
+            move |_, _, _, _, _, params| {
+                if let Some((nid, action)) = params.get::<(u32, String)>()
+                    && action == "default"
+                    && let Some(&id) = ids().lock().unwrap().session_of.get(&nid)
+                {
+                    reveal(id);
+                }
+            },
+        );
+    }
+
+    /// One notification per session: a newer one replaces the older.
+    pub fn post(id: u32, title: &str, body: &str) {
+        let Some(bus) = bus() else { return };
+        let replaces = ids().lock().unwrap().latest.get(&id).copied().unwrap_or(0);
+        let hints: HashMap<String, Variant> = HashMap::new();
+        let args = (
+            "AgentCode",
+            replaces,
+            "",
+            title,
+            body,
+            vec!["default", "Show"],
+            hints,
+            -1i32,
+        );
+        let reply = bus.call_sync(
+            Some(NAME),
+            PATH,
+            NAME,
+            "Notify",
+            Some(&args.to_variant()),
+            Some(VariantTy::new("(u)").expect("valid type")),
+            DBusCallFlags::NONE,
+            2000,
+            gio::Cancellable::NONE,
+        );
+        match reply.map(|r| r.get::<(u32,)>()) {
+            Ok(Some((nid,))) => {
+                let mut ids = ids().lock().unwrap();
+                ids.session_of.insert(nid, id);
+                ids.latest.insert(id, nid);
+            }
+            Ok(None) => {}
+            Err(e) => eprintln!("notification not posted: {e}"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -795,6 +905,28 @@ mod tests {
         );
     }
 
+    #[test]
+    fn forward_hook_sends_session_line_then_payload() {
+        let dir = std::env::temp_dir().join(format!("ac-fwd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("s.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let reader = std::thread::spawn(move || {
+            let (mut c, _) = listener.accept().unwrap();
+            let mut buf = Vec::new();
+            c.read_to_end(&mut buf).unwrap();
+            buf
+        });
+        forward_hook("42", &sock, &br#"{"hook_event_name":"Stop"}"#[..]).unwrap();
+        assert_eq!(
+            parse_hook(&reader.join().unwrap()),
+            Some((42, Signal::Done))
+        );
+        assert!(forward_hook("42", &dir.join("missing.sock"), &b""[..]).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn hook_command_delivers_session_and_payload_and_never_fails() {
         let dir = std::env::temp_dir().join(format!("ac-obs-{}", std::process::id()));
@@ -951,6 +1083,7 @@ mod tests {
             .create_session(store::NewSession {
                 branch: None,
                 base: None,
+                base_branch: None,
                 project_id: project.id,
                 agent: store::Agent::Codex,
                 agent_session_id: None,

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { label as keyLabel, sessionLabel } from '../lib/keys.ts'
 import { computed, ref } from 'vue'
 import { commands, type Losses } from '../bindings.ts'
 import {
@@ -87,7 +88,7 @@ const shown = computed(() => new Set(app.layout.panes))
   <aside data-drop="sidebar" class="flex h-full w-60 shrink-0 flex-col border-r border-zinc-800 text-sm" @mouseleave="armed = null">
     <header class="flex items-center justify-between px-3 pt-3 pb-1 text-xs text-zinc-500">
       <span>Projects</span>
-      <button class="rounded px-1.5 py-0.5 hover:bg-zinc-800 hover:text-zinc-300" title="Add project (⌘O)" @mousedown.prevent @click="addProject()">
+      <button class="rounded px-1.5 py-0.5 hover:bg-zinc-800 hover:text-zinc-300" :title="`Add project (${keyLabel('O')})`" @mousedown.prevent @click="addProject()">
         + Add
       </button>
     </header>
@@ -151,7 +152,7 @@ const shown = computed(() => new Set(app.layout.panes))
               <span v-if="s.branch" class="max-w-full truncate text-zinc-500" :title="`Worktree: ${s.cwd}`">⎇ {{ s.branch }}</span>
             </p>
           </div>
-          <span class="ml-auto shrink-0 text-[10px] text-zinc-600 group-hover:hidden">{{ shortcut.get(s.id) ? `⌘${shortcut.get(s.id)}` : '' }}</span>
+          <span class="ml-auto shrink-0 text-[10px] text-zinc-600 group-hover:hidden">{{ shortcut.get(s.id) ? sessionLabel(shortcut.get(s.id)!) : '' }}</span>
           <button
             class="shrink-0 rounded px-1 text-xs hover:bg-zinc-700"
             :class="armed === `s${s.id}` ? 'text-red-400' : 'hidden group-hover:block'"

@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 use crate::observer::{self, CodexSpec, Observer};
 use crate::panel::{Panel, ToolEvent};
-use git_ops::{FileChange, Git, Losses};
+use git_ops::{BranchState, FileChange, Git, Losses};
 use pty_host::{Alert, PtyHost, SessionId as PtyId, SpawnOpts};
 use store::{Agent, NewSession, Project, Session, Store};
 use tauri::ipc::{Channel, InvokeResponseBody, IpcResponse};
@@ -29,7 +29,14 @@ fn err(e: impl ToString) -> String {
 }
 
 pub fn user_shell() -> String {
-    std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into())
+    std::env::var("SHELL").unwrap_or_else(|_| {
+        if cfg!(target_os = "macos") {
+            "/bin/zsh"
+        } else {
+            "/bin/bash"
+        }
+        .into()
+    })
 }
 
 /// Vars handed to the clean login shell, and passed through if it doesn't export them
@@ -100,7 +107,7 @@ fn home() -> PathBuf {
         .unwrap_or_else(|| "/".into())
 }
 
-/// Random v4 UUID from the kernel CSPRNG (macOS only, so /dev/urandom always exists).
+/// Random v4 UUID from the kernel CSPRNG (/dev/urandom exists on macOS and Linux).
 fn uuid_v4() -> std::io::Result<String> {
     use std::io::Read;
     let mut b = [0u8; 16];
@@ -313,6 +320,7 @@ pub fn project_add(store: State<'_, Store>, path: String) -> CmdResult<Project> 
     store.add_project(&dir.to_string_lossy()).map_err(err)
 }
 
+#[cfg(target_os = "macos")]
 /// AppKit's own folder picker (NSOpenPanel), run on the main thread. It is part of
 /// our app, so it takes keyboard focus (an osascript dialog belongs to a background
 /// process and doesn't). None when the user cancels.
@@ -339,6 +347,75 @@ fn pick_folder(app: &AppHandle) -> Option<String> {
     })
     .ok()?;
     rx.recv().ok().flatten()
+}
+
+/// GTK's own folder chooser, run on the main thread. None when the user cancels.
+#[cfg(target_os = "linux")]
+fn pick_folder(app: &AppHandle) -> Option<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let window = app.get_webview_window("main");
+    app.run_on_main_thread(move || {
+        use gtk::prelude::*;
+        // GTK objects aren't Send: look the parent up on the main thread.
+        let parent = window.and_then(|w| w.gtk_window().ok());
+        let dialog = gtk::FileChooserDialog::with_buttons(
+            Some("Add project"),
+            parent.as_ref(),
+            gtk::FileChooserAction::SelectFolder,
+            &[
+                ("Cancel", gtk::ResponseType::Cancel),
+                ("Add", gtk::ResponseType::Accept),
+            ],
+        );
+        let path = (dialog.run() == gtk::ResponseType::Accept)
+            .then(|| dialog.filename())
+            .flatten()
+            .map(|p| p.to_string_lossy().into_owned());
+        dialog.close();
+        let _ = tx.send(path);
+    })
+    .ok()?;
+    rx.recv().ok().flatten()
+}
+
+/// Linux Ctrl+Shift+C (macOS copies through the system Edit menu).
+#[tauri::command(async)]
+#[specta::specta]
+pub fn clipboard_write(app: AppHandle, text: String) -> CmdResult<()> {
+    #[cfg(target_os = "linux")]
+    return app
+        .run_on_main_thread(move || {
+            let c = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+            c.set_text(&text);
+            c.store();
+        })
+        .map_err(err);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (app, text);
+        Err("Copy from the Edit menu.".into())
+    }
+}
+
+/// Linux Ctrl+Shift+V: the clipboard's text, empty if it holds none.
+#[tauri::command(async)]
+#[specta::specta]
+pub fn clipboard_read(app: AppHandle) -> CmdResult<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.run_on_main_thread(move || {
+            let c = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+            let _ = tx.send(c.wait_for_text().map(|t| t.to_string()).unwrap_or_default());
+        })
+        .map_err(err)?;
+        rx.recv().map_err(err)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = app;
+        Err("Paste from the Edit menu.".into())
+    }
 }
 
 #[tauri::command(async)]
@@ -506,8 +583,8 @@ pub fn session_create(
     branch: Option<String>,
 ) -> CmdResult<Session> {
     let project = project_of(&store, project_id)?;
-    let (cwd, base) = match &branch {
-        None => (project.path.clone(), None),
+    let (cwd, base, base_branch) = match &branch {
+        None => (project.path.clone(), None, None),
         Some(branch) => {
             let git = Git::new(session_env());
             let dir = Path::new(&project.path);
@@ -523,7 +600,8 @@ pub fn session_create(
             git.add_worktree(&repo, &wt, branch, &base)?;
             // A project inside a bigger repo runs in the same subfolder of the worktree.
             let sub = dir.strip_prefix(&repo).unwrap_or(Path::new(""));
-            (wt.join(sub).to_string_lossy().into_owned(), Some(base))
+            let cwd = wt.join(sub).to_string_lossy().into_owned();
+            (cwd, Some(base), git.current_branch(dir))
         }
     };
     let claude_id = match agent {
@@ -541,6 +619,7 @@ pub fn session_create(
             config: selected_config(&store, agent)?.as_deref(),
             branch: branch.as_deref(),
             base: base.as_deref(),
+            base_branch: base_branch.as_deref(),
         })
         .map_err(err)
 }
@@ -604,6 +683,108 @@ pub fn diff_watch(
         None
     };
     panel.watch_diff(id, root).map_err(err)
+}
+
+#[tauri::command(async)]
+#[specta::specta]
+pub fn git_state(store: State<'_, Store>, id: u32) -> CmdResult<BranchState> {
+    let (root, _) = diff_target(&store, id)?;
+    Git::new(session_env()).branch_state(&root)
+}
+
+/// Commits exactly the checked files of the session's repository.
+#[tauri::command(async)]
+#[specta::specta]
+pub fn git_commit(
+    store: State<'_, Store>,
+    id: u32,
+    files: Vec<String>,
+    message: String,
+) -> CmdResult<()> {
+    let (root, _) = diff_target(&store, id)?;
+    Git::new(session_env()).commit(&root, &files, &message)
+}
+
+#[tauri::command(async)]
+#[specta::specta]
+pub fn git_push(store: State<'_, Store>, id: u32) -> CmdResult<()> {
+    let (root, _) = diff_target(&store, id)?;
+    Git::new(session_env()).push(&root)
+}
+
+/// An executable on the session PATH (the user's login PATH, where gh lives).
+fn find_tool(name: &str) -> Option<PathBuf> {
+    let path = session_env().iter().find(|(k, _)| k == "PATH")?.1.clone();
+    std::env::split_paths(&path)
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+}
+
+/// The user's browser shows it; AgentCode itself makes no request.
+fn open_url(url: &str) -> CmdResult<()> {
+    let opener = if cfg!(target_os = "macos") {
+        "/usr/bin/open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(opener)
+        .arg(url)
+        .status()
+        .map_err(|e| format!("{opener}: {e}"))?
+        .success()
+        .then_some(())
+        .ok_or_else(|| format!("Couldn't open {url}"))
+}
+
+/// Pushes if needed, then shows the branch's pull request: the existing one, or GitHub's
+/// new-PR page (via `gh pr create --web`, else the compare URL). Only git, gh and the
+/// browser reach the network, and only because the user clicked.
+#[tauri::command(async)]
+#[specta::specta]
+pub fn git_open_pr(store: State<'_, Store>, id: u32) -> CmdResult<()> {
+    let s = store.session(id).map_err(err)?;
+    let (root, _) = diff_target(&store, id)?;
+    let git = Git::new(session_env());
+    let st = git.branch_state(&root)?;
+    let branch = st.branch.clone().ok_or("Not on a branch.")?;
+    if st.upstream.is_none() || st.ahead > 0 {
+        git.push(&root)?;
+    }
+    let base = s.base_branch.filter(|b| *b != branch);
+    if let Some(gh) = find_tool("gh") {
+        let run = |args: &[&str]| {
+            std::process::Command::new(&gh)
+                .env_clear()
+                .envs(session_env().iter().map(|(k, v)| (k, v)))
+                .current_dir(&root)
+                .args(args)
+                .stdin(std::process::Stdio::null())
+                .output()
+        };
+        if let Ok(out) = run(&["pr", "view", &branch, "--json", "url", "-q", ".url"])
+            && out.status.success()
+        {
+            let url = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            if url.starts_with("https://") {
+                return open_url(&url);
+            }
+        }
+        let mut args = vec!["pr", "create", "--web", "--head", branch.as_str()];
+        if let Some(b) = &base {
+            args.extend(["--base", b.as_str()]);
+        }
+        if run(&args).is_ok_and(|o| o.status.success()) {
+            return Ok(());
+        }
+    }
+    let remote = st.remote.ok_or("This repository has no remote.")?;
+    let url = git.remote_url(&root, &remote)?;
+    match git_ops::github_compare_url(&url, base.as_deref(), &branch) {
+        Some(compare) => open_url(&compare),
+        None => Err(format!(
+            "Pushed {branch}. Open the pull request on your git host."
+        )),
+    }
 }
 
 /// While `on`: tool calls so far for the session the Activity tab shows, then `activity`
@@ -674,6 +855,10 @@ pub fn session_start(
                 "AGENTCODE_SOCK".into(),
                 observer.sock().to_string_lossy().into_owned(),
             ));
+            // Linux hooks run our own executable (`--hook`); see observer::HOOK_COMMAND.
+            if let Ok(exe) = std::env::current_exe() {
+                env.push(("AGENTCODE_EXE".into(), exe.to_string_lossy().into_owned()));
+            }
             None
         }
         // Codex rings the terminal as the user configured it (see observer::ALERT_SETTLE).
@@ -801,6 +986,7 @@ mod tests {
             bypass,
             branch: None,
             base: None,
+            base_branch: None,
         }
     }
 

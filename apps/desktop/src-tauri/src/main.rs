@@ -29,6 +29,12 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             diff_files,
             diff_file,
             diff_watch,
+            git_state,
+            git_commit,
+            git_push,
+            git_open_pr,
+            clipboard_write,
+            clipboard_read,
             activity_watch,
             session_start,
             pty_write,
@@ -55,6 +61,14 @@ fn export_bindings(builder: &tauri_specta::Builder<tauri::Wry>) {
 }
 
 fn main() {
+    // Claude hook on Linux (see observer::HOOK_COMMAND): forward stdin, never start a GUI.
+    if std::env::args().nth(1).as_deref() == Some("--hook") {
+        let session = std::env::var("AGENTCODE_SESSION").unwrap_or_default();
+        if let Some(sock) = std::env::var_os("AGENTCODE_SOCK") {
+            let _ = observer::forward_hook(&session, sock.as_ref(), std::io::stdin().lock());
+        }
+        return;
+    }
     let builder = specta_builder();
     #[cfg(debug_assertions)]
     export_bindings(&builder);
@@ -75,9 +89,13 @@ fn main() {
             app.manage(panel::Panel::start(app.handle())?);
             Ok(())
         })
-        // Red close button hides the window; sessions keep running. Only Cmd+Q quits.
+        // macOS: the red close button hides the window and sessions keep running; only
+        // Cmd+Q quits, the Dock brings it back. Linux has no Dock to bring it back, so
+        // closing the window quits (and closes the sessions).
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+            if cfg!(target_os = "macos")
+                && let WindowEvent::CloseRequested { api, .. } = event
+            {
                 api.prevent_close();
                 let _ = window.hide();
             }
@@ -85,6 +103,7 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("build tauri app")
         .run(|app, event| match event {
+            #[cfg(target_os = "macos")]
             RunEvent::Reopen { .. } => {
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.show();

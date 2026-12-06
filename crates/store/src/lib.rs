@@ -72,6 +72,8 @@ pub struct Session {
     pub branch: Option<String>,
     /// The commit the worktree started from; the diff panel compares against it.
     pub base: Option<String>,
+    /// The branch checked out in the project folder when the worktree was made: the PR base.
+    pub base_branch: Option<String>,
 }
 
 pub struct NewSession<'a> {
@@ -84,6 +86,7 @@ pub struct NewSession<'a> {
     pub config: Option<&'a str>,
     pub branch: Option<&'a str>,
     pub base: Option<&'a str>,
+    pub base_branch: Option<&'a str>,
 }
 
 const SCHEMA: &str = "
@@ -159,6 +162,12 @@ impl Store {
                 PRAGMA user_version = 4;",
             )?;
         }
+        if version < 5 {
+            tx.execute_batch(
+                "ALTER TABLE sessions ADD COLUMN base_branch TEXT;
+                PRAGMA user_version = 5;",
+            )?;
+        }
         tx.commit()?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -208,10 +217,10 @@ impl Store {
         let db = self.db();
         let now = now_ms();
         Ok(db.query_row(
-            &format!("INSERT INTO sessions (project_id, agent, agent_session_id, title, cwd, bypass, created_at, last_active_at, config, branch, base)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10)
+            &format!("INSERT INTO sessions (project_id, agent, agent_session_id, title, cwd, bypass, created_at, last_active_at, config, branch, base, base_branch)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11)
              RETURNING {SESSION_COLUMNS}"),
-            params![s.project_id, s.agent.as_str(), s.agent_session_id, s.title, s.cwd, s.bypass, now, s.config, s.branch, s.base],
+            params![s.project_id, s.agent.as_str(), s.agent_session_id, s.title, s.cwd, s.bypass, now, s.config, s.branch, s.base, s.base_branch],
             session_row,
         )?)
     }
@@ -286,8 +295,7 @@ fn project_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
     })
 }
 
-const SESSION_COLUMNS: &str =
-    "id, project_id, agent, agent_session_id, title, cwd, bypass, config, branch, base";
+const SESSION_COLUMNS: &str = "id, project_id, agent, agent_session_id, title, cwd, bypass, config, branch, base, base_branch";
 
 fn session_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     Ok(Session {
@@ -301,6 +309,7 @@ fn session_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         config: r.get(7)?,
         branch: r.get(8)?,
         base: r.get(9)?,
+        base_branch: r.get(10)?,
     })
 }
 
@@ -326,6 +335,7 @@ mod tests {
             config: Some(".claude"),
             branch: None,
             base: None,
+            base_branch: None,
         }
     }
 
@@ -391,13 +401,18 @@ mod tests {
             .create_session(NewSession {
                 branch: Some("agentcode/x"),
                 base: Some("abc"),
+                base_branch: Some("main"),
                 ..session(1, "worktree")
             })
             .unwrap();
         let wt = store.session(wt.id).unwrap();
         assert_eq!(
-            (wt.branch.as_deref(), wt.base.as_deref()),
-            (Some("agentcode/x"), Some("abc"))
+            (
+                wt.branch.as_deref(),
+                wt.base.as_deref(),
+                wt.base_branch.as_deref()
+            ),
+            (Some("agentcode/x"), Some("abc"), Some("main"))
         );
     }
 

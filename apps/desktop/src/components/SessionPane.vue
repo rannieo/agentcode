@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { label } from '../lib/keys.ts'
 import { computed, nextTick, onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
 import { app, focusPane, registerHost, start } from '../lib/app.ts'
 
@@ -58,7 +59,7 @@ function resume() {
     </div>
 
     <div v-else-if="!session" class="absolute inset-0 grid place-items-center text-xs text-zinc-500">
-      ⌘T new session · or pick one in the sidebar
+      {{ label('T') }} new session · or pick one in the sidebar
     </div>
   </div>
 </template>

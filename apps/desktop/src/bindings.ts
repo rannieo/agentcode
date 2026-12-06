@@ -30,6 +30,20 @@ export const commands = {
 	diffFile: (id: number, path: string, untracked: boolean, options?: InvokeOptions) => __TAURI_INVOKE<string>("diff_file", { id, path, untracked }, options),
 	/**  Refresh signals (`diff-changed`) for the session the Changes tab shows, while `on`. */
 	diffWatch: (id: number, on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("diff_watch", { id, on }, options),
+	gitState: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<BranchState_Serialize>("git_state", { id }, options),
+	/**  Commits exactly the checked files of the session's repository. */
+	gitCommit: (id: number, files: string[], message: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("git_commit", { id, files, message }, options),
+	gitPush: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("git_push", { id }, options),
+	/**
+	 *  Pushes if needed, then shows the branch's pull request: the existing one, or GitHub's
+	 *  new-PR page (via `gh pr create --web`, else the compare URL). Only git, gh and the
+	 *  browser reach the network, and only because the user clicked.
+	 */
+	gitOpenPr: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("git_open_pr", { id }, options),
+	/**  Linux Ctrl+Shift+C (macOS copies through the system Edit menu). */
+	clipboardWrite: (text: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("clipboard_write", { text }, options),
+	/**  Linux Ctrl+Shift+V: the clipboard's text, empty if it holds none. */
+	clipboardRead: (options?: InvokeOptions) => __TAURI_INVOKE<string>("clipboard_read", undefined, options),
 	/**
 	 *  While `on`: tool calls so far for the session the Activity tab shows, then `activity`
 	 *  events as the CLI appends. None: stopped, or no transcript yet (ask again later).
@@ -74,6 +88,33 @@ export type AppState_Serialize = {
 	layout: string | null,
 };
 
+/**  Where the checked-out branch stands against its remote. */
+export type BranchState = BranchState_Serialize | BranchState_Deserialize;
+
+/**  Where the checked-out branch stands against its remote. */
+export type BranchState_Deserialize = {
+	/**  None when HEAD is detached. */
+	branch?: string | null,
+	/**  e.g. `origin/feat-x`; None before the first push. */
+	upstream?: string | null,
+	/**  Commits the upstream doesn't have yet (0 without an upstream). */
+	ahead: number,
+	/**  Where Push sends it: the upstream's remote, else `origin`, else the only remote. */
+	remote?: string | null,
+};
+
+/**  Where the checked-out branch stands against its remote. */
+export type BranchState_Serialize = {
+	/**  None when HEAD is detached. */
+	branch: string | null,
+	/**  e.g. `origin/feat-x`; None before the first push. */
+	upstream: string | null,
+	/**  Commits the upstream doesn't have yet (0 without an upstream). */
+	ahead: number,
+	/**  Where Push sends it: the upstream's remote, else `origin`, else the only remote. */
+	remote: string | null,
+};
+
 /**  What to remove along with a session that has its own worktree. Keep is the default. */
 export type Cleanup = "keep" | "worktree" | "both";
 
@@ -87,6 +128,11 @@ export type FileChange_Deserialize = {
 	/**  None for binary files. */
 	added?: number | null,
 	removed?: number | null,
+	/**
+	 *  Not committed yet: it can be checked and committed. A worktree session also lists
+	 *  files already committed on its branch since the base.
+	 */
+	dirty: boolean,
 };
 
 export type FileChange_Serialize = {
@@ -97,6 +143,11 @@ export type FileChange_Serialize = {
 	/**  None for binary files. */
 	added: number | null,
 	removed: number | null,
+	/**
+	 *  Not committed yet: it can be checked and committed. A worktree session also lists
+	 *  files already committed on its branch since the base.
+	 */
+	dirty: boolean,
 };
 
 /**  What deleting a worktree session would lose. */
@@ -143,6 +194,8 @@ export type Session_Deserialize = {
 	branch?: string | null,
 	/**  The commit the worktree started from; the diff panel compares against it. */
 	base?: string | null,
+	/**  The branch checked out in the project folder when the worktree was made: the PR base. */
+	base_branch?: string | null,
 };
 
 export type Session_Serialize = {
@@ -167,6 +220,8 @@ export type Session_Serialize = {
 	branch: string | null,
 	/**  The commit the worktree started from; the diff panel compares against it. */
 	base: string | null,
+	/**  The branch checked out in the project folder when the worktree was made: the PR base. */
+	base_branch: string | null,
 };
 
 /**

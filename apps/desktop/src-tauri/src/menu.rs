@@ -6,59 +6,101 @@ use std::sync::Mutex;
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager, State, Wry};
 
+/// One shortcut per action: Cmd on macOS. On Linux, Ctrl+Shift and Alt+digit, so plain
+/// Ctrl (EOF, delete word, interrupt...) always reaches the terminal.
+fn key(id: &str) -> String {
+    let mac = cfg!(target_os = "macos");
+    let k = match id {
+        "new-session" => "T",
+        "add-project" => "O",
+        "close-session" => "W",
+        "split-right" => "D",
+        "split-down" => {
+            return (if mac {
+                "CmdOrCtrl+Shift+D"
+            } else {
+                "Ctrl+Shift+E"
+            })
+            .into();
+        }
+        "toggle-panel" => "Backslash",
+        "copy" => "C",
+        "paste" => "V",
+        "quit" => "Q",
+        _ => match id.strip_prefix("session-") {
+            Some(n) if mac => return format!("CmdOrCtrl+{n}"),
+            Some(n) => return format!("Alt+{n}"),
+            None => return String::new(),
+        },
+    };
+    if mac {
+        format!("CmdOrCtrl+{k}")
+    } else {
+        format!("Ctrl+Shift+{k}")
+    }
+}
+
 pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
-    let item = |id: &str, text: &str, accel: &str| {
+    let item = |id: &str, text: &str| {
         MenuItemBuilder::with_id(id, text)
-            .accelerator(accel)
+            .accelerator(key(id))
             .build(app)
     };
+    let mac = cfg!(target_os = "macos");
 
-    let app_menu = SubmenuBuilder::new(app, "AgentCode")
+    let mut app_menu = SubmenuBuilder::new(app, "AgentCode")
         .about(None)
-        .separator()
-        .hide()
-        .hide_others()
-        .separator()
-        .quit()
-        .build()?;
-    let edit = SubmenuBuilder::new(app, "Edit")
-        .undo()
-        .redo()
-        .separator()
-        .cut()
-        .copy()
-        .paste()
-        .select_all()
-        .build()?;
+        .separator();
+    app_menu = if mac {
+        app_menu.hide().hide_others().separator().quit()
+    } else {
+        app_menu.item(&item("quit", "Quit")?)
+    };
+    // macOS: the system's own editing items. Linux: their Ctrl+C/V would never reach the
+    // terminal, so copy/paste are Ctrl+Shift+C/V and handled by the UI.
+    let edit = if mac {
+        SubmenuBuilder::new(app, "Edit")
+            .undo()
+            .redo()
+            .separator()
+            .cut()
+            .copy()
+            .paste()
+            .select_all()
+            .build()?
+    } else {
+        SubmenuBuilder::new(app, "Edit")
+            .item(&item("copy", "Copy")?)
+            .item(&item("paste", "Paste")?)
+            .build()?
+    };
     let mut session = SubmenuBuilder::new(app, "Session")
-        .item(&item("new-session", "New Session", "CmdOrCtrl+T")?)
-        .item(&item("add-project", "Add Project…", "CmdOrCtrl+O")?)
-        .item(&item("close-session", "Close Session", "CmdOrCtrl+W")?)
+        .item(&item("new-session", "New Session")?)
+        .item(&item("add-project", "Add Project…")?)
+        .item(&item("close-session", "Close Session")?)
         .separator()
-        .item(&item("split-right", "Split Right", "CmdOrCtrl+D")?)
-        .item(&item("split-down", "Split Down", "CmdOrCtrl+Shift+D")?)
+        .item(&item("split-right", "Split Right")?)
+        .item(&item("split-down", "Split Down")?)
         .separator();
     for n in 1..=9 {
-        session = session.item(&item(
-            &format!("session-{n}"),
-            &format!("Session {n}"),
-            &format!("CmdOrCtrl+{n}"),
-        )?);
+        session = session.item(&item(&format!("session-{n}"), &format!("Session {n}"))?);
     }
     let view = SubmenuBuilder::new(app, "View")
-        .item(&item(
-            "toggle-panel",
-            "Changes and Activity",
-            "CmdOrCtrl+Backslash",
-        )?)
+        .item(&item("toggle-panel", "Changes and Activity")?)
         .build()?;
-    let window = SubmenuBuilder::new(app, "Window")
-        .minimize()
-        .fullscreen()
-        .build()?;
+    let mut window = SubmenuBuilder::new(app, "Window").minimize();
+    if mac {
+        window = window.fullscreen();
+    }
 
     MenuBuilder::new(app)
-        .items(&[&app_menu, &edit, &session.build()?, &view, &window])
+        .items(&[
+            &app_menu.build()?,
+            &edit,
+            &session.build()?,
+            &view,
+            &window.build()?,
+        ])
         .build()
 }
 
@@ -86,6 +128,9 @@ impl NewSessionShortcut {
 }
 
 pub fn forward(app: &AppHandle, id: &str) {
+    if id == "quit" {
+        return app.exit(0);
+    }
     if id == "new-session"
         && !app
             .state::<Mutex<NewSessionShortcut>>()
@@ -114,7 +159,36 @@ pub fn menu_ready(
 
 #[cfg(test)]
 mod tests {
-    use super::NewSessionShortcut;
+    use super::{NewSessionShortcut, key};
+
+    #[test]
+    fn shortcuts_leave_plain_ctrl_to_the_terminal() {
+        let ids = [
+            "new-session",
+            "add-project",
+            "close-session",
+            "split-right",
+            "split-down",
+            "toggle-panel",
+            "session-1",
+            "session-9",
+        ];
+        for id in ids {
+            let k = key(id);
+            if cfg!(target_os = "macos") {
+                assert!(k.starts_with("CmdOrCtrl+"), "{id}: {k}");
+            } else {
+                assert!(
+                    k.starts_with("Ctrl+Shift+") || k.starts_with("Alt+"),
+                    "{id}: {k}"
+                );
+            }
+        }
+        if cfg!(target_os = "linux") {
+            assert_eq!(key("copy"), "Ctrl+Shift+C");
+            assert_eq!(key("session-3"), "Alt+3");
+        }
+    }
 
     #[test]
     fn startup_shortcuts_open_once_and_later_shortcuts_still_work() {

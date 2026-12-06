@@ -224,6 +224,30 @@ export async function deleteProject(id: number, cleanup: Cleanup = 'keep', force
   sync()
 }
 
+function focusedView(): TermView | undefined {
+  const id = focusedSession()
+  return id === null ? undefined : views.get(id)
+}
+
+const isTextField = (el: Element | null) =>
+  (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && !el.closest('.xterm')
+
+/** Linux Ctrl+Shift+C: a text field's selection, else the focused terminal's. */
+export async function copySelection() {
+  const text = isTextField(document.activeElement)
+    ? (window.getSelection()?.toString() ?? '')
+    : focusedView()?.selection() || window.getSelection()?.toString() || ''
+  if (text) await commands.clipboardWrite(text).catch(() => undefined)
+}
+
+/** Linux Ctrl+Shift+V: into the focused text field, else the focused terminal. */
+export async function pasteClipboard() {
+  const text = await commands.clipboardRead().catch(() => '')
+  if (!text) return
+  if (isTextField(document.activeElement)) document.execCommand('insertText', false, text)
+  else focusedView()?.paste(text)
+}
+
 /** Paste dropped file paths into the live session in pane `i`. */
 export function pastePaths(i: number, paths: string[]) {
   const id = app.layout.panes[i]

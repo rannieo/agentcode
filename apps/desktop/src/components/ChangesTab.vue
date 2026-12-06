@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { listen } from '@tauri-apps/api/event'
-import { commands, type FileChange_Serialize as FileChange } from '../bindings.ts'
+import { commands, type BranchState_Serialize as BranchState, type FileChange_Serialize as FileChange } from '../bindings.ts'
 import { app, serial, type Session } from '../lib/app.ts'
 import { parsePatch, sideBySide, type Line } from '../lib/diff.ts'
 import { tokenize, type ThemedToken } from '../lib/highlight.ts'
@@ -21,7 +21,18 @@ const diffError = ref('')
 const split = ref(false)
 const expanded = ref(false)
 
+// Git actions: commit the checked files, push, open the PR (only git/gh/browser go online).
+const unchecked = ref(new Set<string>())
+const message = ref('')
+const branch = ref<BranchState | null>(null)
+const busy = ref('')
+const gitError = ref('')
+const prOpened = ref(opened.has(id))
+
 const file = computed(() => files.value.find((f) => f.path === selected.value))
+const checked = computed(() => files.value.filter((f) => f.dirty && !unchecked.value.has(f.path)))
+const canPush = computed(() => !!branch.value?.branch && !!branch.value.remote && (!branch.value.upstream || branch.value.ahead > 0))
+const canPr = computed(() => !!branch.value?.branch && !!branch.value.remote)
 const rows = computed(() => (split.value ? sideBySide(lines.value) : []))
 const collapsed = computed(() => lines.value.length > COLLAPSE && !expanded.value)
 
@@ -34,6 +45,7 @@ async function loadFiles() {
     if (mine !== seq) return
     files.value = list
     error.value = ''
+    branch.value = await commands.gitState(id).catch(() => null)
   } catch (e) {
     if (mine !== seq) return
     files.value = []
@@ -61,6 +73,41 @@ async function loadDiff(mine = seq) {
     if (mine === seq) tokens.value = t
   } catch (e) {
     if (mine === seq) diffError.value = String(e)
+  }
+}
+
+function toggle(path: string) {
+  const next = new Set(unchecked.value)
+  if (!next.delete(path)) next.add(path)
+  unchecked.value = next
+}
+
+async function act(what: string, run: () => Promise<unknown>) {
+  if (busy.value) return
+  busy.value = what
+  gitError.value = ''
+  try {
+    await run()
+    return true
+  } catch (e) {
+    gitError.value = String(e)
+  } finally {
+    busy.value = ''
+    void loadFiles()
+  }
+}
+
+async function commit() {
+  if (!message.value.trim() || !checked.value.length) return
+  const ok = await act('commit', () => commands.gitCommit(id, checked.value.map((f) => f.path), message.value))
+  // Unchecked files stay unchecked: the user left them out on purpose.
+  if (ok) message.value = ''
+}
+
+async function openPr() {
+  if (await act('pr', () => commands.gitOpenPr(id))) {
+    opened.add(id)
+    prOpened.value = true
   }
 }
 
@@ -92,9 +139,14 @@ const base = (p: string) => p.slice(p.lastIndexOf('/') + 1)
 const lineBg = { add: 'bg-green-500/10', del: 'bg-red-500/10', ctx: '' } as const
 </script>
 
+<script lang="ts">
+// Sessions whose PR was opened this run: the button then reads "View PR".
+const opened = new Set<number>()
+</script>
+
 <template>
   <p v-if="error" class="p-3 break-words text-zinc-500">{{ error }}</p>
-  <p v-else-if="!files.length" class="p-3 text-zinc-500">No changes.</p>
+  <p v-else-if="!files.length" class="flex-1 p-3 text-zinc-500">No changes.</p>
   <div v-else class="flex min-h-0 flex-1 flex-col">
     <ul class="max-h-[35%] shrink-0 overflow-y-auto border-b border-zinc-800 py-1">
       <li
@@ -106,6 +158,15 @@ const lineBg = { add: 'bg-green-500/10', del: 'bg-red-500/10', ctx: '' } as cons
         @mousedown.prevent
         @click="choose(f.path)"
       >
+        <input
+          v-if="f.dirty"
+          type="checkbox"
+          class="shrink-0 accent-zinc-400"
+          :checked="!unchecked.has(f.path)"
+          :aria-label="`Include ${f.path} in the commit`"
+          @click.stop="toggle(f.path)"
+        />
+        <span v-else class="w-[13px] shrink-0" title="Already committed on this branch"></span>
         <span class="w-3 shrink-0 text-center font-mono" :class="statusColor[f.status] ?? 'text-amber-300'">{{ f.status === '?' ? 'A' : f.status }}</span>
         <span class="min-w-0 flex-1 truncate"><span class="text-zinc-500">{{ dir(f.path) }}</span>{{ base(f.path) }}</span>
         <span v-if="f.added === null" class="shrink-0 text-zinc-500">binary</span>
@@ -159,5 +220,48 @@ const lineBg = { add: 'bg-green-500/10', del: 'bg-red-500/10', ctx: '' } as cons
         </template>
       </div>
     </div>
+  </div>
+
+  <div v-if="!error && branch?.branch" class="shrink-0 border-t border-zinc-800 p-2">
+    <template v-if="files.some((f) => f.dirty)">
+      <textarea
+        v-model="message"
+        rows="2"
+        placeholder="Commit message"
+        aria-label="Commit message"
+        class="block w-full resize-none rounded border border-zinc-700 bg-zinc-950 px-2 py-1 font-sans text-zinc-200 placeholder:text-zinc-600 focus:border-zinc-500 focus:outline-none"
+        @keydown.meta.enter.prevent="commit"
+        @keydown.ctrl.enter.prevent="commit"
+      ></textarea>
+    </template>
+    <div class="mt-1.5 flex items-center gap-1.5">
+      <button
+        v-if="files.some((f) => f.dirty)"
+        class="rounded bg-zinc-200 px-2 py-0.5 font-medium text-zinc-900 hover:bg-white disabled:opacity-40"
+        :disabled="!!busy || !message.trim() || !checked.length"
+        @click="commit"
+      >
+        {{ busy === 'commit' ? 'Committing…' : `Commit ${checked.length} file${checked.length === 1 ? '' : 's'}` }}
+      </button>
+      <span class="flex-1"></span>
+      <button
+        v-if="canPush"
+        class="rounded bg-zinc-800 px-2 py-0.5 hover:bg-zinc-700 disabled:opacity-40"
+        :disabled="!!busy"
+        :title="branch.upstream ? `Push to ${branch.upstream}` : `Push ${branch.branch} to ${branch.remote}`"
+        @click="act('push', () => commands.gitPush(id))"
+      >
+        {{ busy === 'push' ? 'Pushing…' : branch.upstream ? `Push ↑${branch.ahead}` : 'Publish branch' }}
+      </button>
+      <button
+        v-if="canPr"
+        class="rounded bg-zinc-800 px-2 py-0.5 hover:bg-zinc-700 disabled:opacity-40"
+        :disabled="!!busy"
+        @click="openPr"
+      >
+        {{ busy === 'pr' ? 'Opening…' : prOpened ? 'View PR' : 'Open PR' }}
+      </button>
+    </div>
+    <p v-if="gitError" class="mt-1.5 max-h-32 overflow-y-auto font-mono text-[11px] break-words whitespace-pre-wrap text-red-400">{{ gitError }}</p>
   </div>
 </template>
