@@ -16,8 +16,10 @@ body,
   overflow: hidden;
 }
 
-/* Perf rule 1, part 2: WebKit blinks the native caret of xterm's hidden, focused
-   textarea and repaints ~2x/s (~1% CPU in app + WebContent). Hide it. */
+/* Perf rule 1, part 2: WebKit animates the native caret of xterm's hidden, focused
+   textarea and repaints the terminal for it (~1-2% CPU while in front). caret-color
+   hides it; caret-animation stops the animation once WebKit supports it (macOS 26's
+   does not). */
 .xterm .xterm-helper-textarea {
   caret-color: transparent;
   caret-animation: manual;

@@ -1,6 +1,5 @@
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import { WebglAddon } from '@xterm/addon-webgl'
 import { Channel } from '@tauri-apps/api/core'
 import { commands } from '../bindings.ts'
 import { xtermHandlesKey } from './keys.ts'
@@ -35,7 +34,6 @@ export class TermView {
   readonly el = document.createElement('div')
   private term: Terminal
   private fit = new FitAddon()
-  private webgl?: WebglAddon
   private ro: ResizeObserver
   private ptyId?: number
   private pending: (Uint8Array | typeof RESET)[] = []
@@ -53,7 +51,7 @@ export class TermView {
       macOptionClickForcesSelection: true,
       fontFamily: 'Menlo, ui-monospace, monospace', // Note: system font until bundled fonts land (step 8)
       fontSize: 13,
-      lineHeight: 1.2,
+      lineHeight: 1,
       scrollback: 10_000,
       theme,
       // CLIs opt in to the kitty keyboard protocol themselves (Shift+Enter etc.); we never remap keys.
@@ -78,7 +76,6 @@ export class TermView {
     host.replaceChildren(v.el)
     v.term.open(v.el)
     v.ro.observe(v.el)
-    v.loadWebgl()
     v.fitNow()
 
     const data = new Channel<ArrayBuffer>()
@@ -157,34 +154,20 @@ export class TermView {
     if (this.el.isConnected && this.el.clientWidth) this.fit.fit()
   }
 
-  private loadWebgl() {
-    try {
-      const webgl = new WebglAddon()
-      webgl.onContextLoss(() => (webgl.dispose(), (this.webgl = undefined))) // falls back to the DOM renderer
-      this.term.loadAddon(webgl)
-      this.webgl = webgl
-    } catch {
-      // WebGL unavailable: DOM renderer is fine.
-    }
-  }
-
-  /** Show in `host`: re-acquire a renderer and let Rust flush what it buffered. */
+  /** Show in `host` and let Rust flush what it buffered. */
   attach(host: HTMLElement) {
     if (this.el.parentElement !== host) host.replaceChildren(this.el)
-    if (!this.webgl) this.loadWebgl()
     this.fitNow()
     this.setVisible(true)
   }
 
-  /** Hide: Rust buffers output, and the WebGL context is released (WebKit caps live contexts). */
+  /** Hide: Rust buffers output until the session is shown again. */
   detach() {
     if (!this.el.isConnected) return
     // Removing a focused element fires no blur in WebKit; blur first so a program that asked
     // for focus reports (Codex decides when to ring by it) learns it is no longer on screen.
     this.term.blur()
     this.setVisible(false)
-    this.webgl?.dispose()
-    this.webgl = undefined
     this.el.remove()
   }
 

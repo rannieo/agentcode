@@ -181,9 +181,6 @@ importers:
       '@xterm/addon-fit':
         specifier: 0.12.0-beta.336
         version: 0.12.0-beta.336(@xterm/xterm@6.1.0-beta.340)
-      '@xterm/addon-webgl':
-        specifier: 0.20.0-beta.333
-        version: 0.20.0-beta.333(@xterm/xterm@6.1.0-beta.340)
       '@xterm/xterm':
         specifier: 6.1.0-beta.340
         version: 6.1.0-beta.340
@@ -936,11 +933,6 @@ packages:
 
   '@xterm/addon-fit@0.12.0-beta.336':
     resolution: {integrity: sha512-GaP1onQgAR6DD7vSqg6Yv+RgPpWNweu0nAgjV2/iNCfxSK77K7McV4Z6K1g9NBl2WO5Y8LcHm4Ei9WAni44qXg==}
-    peerDependencies:
-      '@xterm/xterm': ^6.1.0-beta.340
-
-  '@xterm/addon-webgl@0.20.0-beta.333':
-    resolution: {integrity: sha512-XtI5fOB4rpnaTGMZKjpapCY9a1p/lJzRnPQK6J85WPTySEZbeVax04G3Nkd35HFtXrGC26xRMQlFQEmsE8DbeQ==}
     peerDependencies:
       '@xterm/xterm': ^6.1.0-beta.340
 
@@ -2511,10 +2503,6 @@ snapshots:
   '@vue/shared@3.5.46': {}
 
   '@xterm/addon-fit@0.12.0-beta.336(@xterm/xterm@6.1.0-beta.340)':
-    dependencies:
-      '@xterm/xterm': 6.1.0-beta.340
-
-  '@xterm/addon-webgl@0.20.0-beta.333(@xterm/xterm@6.1.0-beta.340)':
     dependencies:
       '@xterm/xterm': 6.1.0-beta.340
 
