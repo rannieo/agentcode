@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { clamp, drag } from '../lib/drag.ts'
 import { computed, ref } from 'vue'
 import { app, focusedSession, focusPane, type Side } from '../lib/app.ts'
 import ChangesTab from './ChangesTab.vue'
@@ -15,19 +16,16 @@ const tabs: { id: Side['tab']; label: string }[] = [
 // Width is saved once, on release (the layout is persisted on every change).
 const dragWidth = ref<number | null>(null)
 function resize(e: PointerEvent) {
-  const handle = e.currentTarget as HTMLElement
-  handle.setPointerCapture(e.pointerId)
   const x0 = e.clientX
   const w0 = side.value.width
-  const move = (m: PointerEvent) => (dragWidth.value = Math.min(Math.max(w0 + x0 - m.clientX, 280), Math.max(280, innerWidth - 420)))
-  const up = () => {
-    if (dragWidth.value !== null) side.value.width = Math.round(dragWidth.value)
-    dragWidth.value = null
-    handle.removeEventListener('pointermove', move)
-    handle.removeEventListener('pointerup', up)
-  }
-  handle.addEventListener('pointermove', move)
-  handle.addEventListener('pointerup', up)
+  drag(
+    e,
+    (m) => (dragWidth.value = clamp(w0 + x0 - m.clientX, 280, Math.max(280, innerWidth - 420))),
+    () => {
+      if (dragWidth.value !== null) side.value.width = Math.round(dragWidth.value)
+      dragWidth.value = null
+    },
+  )
 }
 </script>
 

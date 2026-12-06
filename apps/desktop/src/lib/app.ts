@@ -4,11 +4,13 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { commands, type Agent, type AgentConfig, type Cleanup, type Project, type Session_Serialize as Session } from '../bindings.ts'
 import { TermView, shellQuote } from './terminal.ts'
 import { defaultSettings, parseSettings } from './settings.ts'
+import { clamp } from './drag.ts'
 
 export type { Agent, AgentConfig, Cleanup, Project, Session }
 /** Right panel (⌘\\): follows the focused pane. */
 export type Side = { open: boolean; tab: 'changes' | 'activity'; width: number }
-type Layout = { panes: (number | null)[]; dir: 'row' | 'col'; focus: number; side: Side }
+/** ratio: the first pane's share of a split. sidebar: its width in px. */
+type Layout = { panes: (number | null)[]; dir: 'row' | 'col'; focus: number; side: Side; ratio: number; sidebar: number }
 const defaultSide = (): Side => ({ open: false, tab: 'changes', width: 440 })
 export type { Settings, Theme } from './settings.ts'
 /** What the agent is doing, from the step 4 observer (src-tauri/src/observer.rs). */
@@ -23,7 +25,7 @@ export const app = reactive({
   /** Sessions with a terminal this run. Absent = not started since launch (placeholder). */
   status: {} as Record<number, 'running' | 'exited'>,
   activity: {} as Record<number, Activity>,
-  layout: { panes: [null], dir: 'row', focus: 0, side: defaultSide() } as Layout,
+  layout: { panes: [null], dir: 'row', focus: 0, side: defaultSide(), ratio: 0.5, sidebar: 240 } as Layout,
   /** New-session panel; projectId preselects a project, skipProject jumps to the agent step. */
   panel: null as null | { projectId: number | null; skipProject: boolean },
   /** ⌘K command palette. */
@@ -39,6 +41,9 @@ export const app = reactive({
   guide: false,
   error: '',
 })
+
+/** Sizes while a resize handle is held; saved to the layout on release, not on every move. */
+export const live = reactive({ ratio: null as number | null, sidebar: null as number | null })
 
 // Plain (non-reactive) registries: xterm instances and the pane elements that host them.
 const views = new Map<number, TermView>()
@@ -305,8 +310,10 @@ export async function load() {
         side: {
           open: side?.open === true,
           tab: side?.tab === 'activity' ? 'activity' : 'changes',
-          width: Math.min(Math.max(Number(side?.width) || 440, 280), 1200),
+          width: clamp(Number(side?.width) || 440, 280, 1200),
         },
+        ratio: clamp(Number(saved.ratio) || 0.5, 0.15, 0.85),
+        sidebar: clamp(Number(saved.sidebar) || 240, 180, 400),
       }
     }
   } catch {

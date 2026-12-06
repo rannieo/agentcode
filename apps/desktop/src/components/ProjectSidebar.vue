@@ -15,7 +15,9 @@ import {
   show,
   type AgentConfig,
   type Cleanup,
+  live,
 } from '../lib/app.ts'
+import { clamp, drag } from '../lib/drag.ts'
 import DeleteChoice from './DeleteChoice.vue'
 
 const glyph = { claude: '✳', codex: '◎', shell: '$' } as const
@@ -82,10 +84,34 @@ function pick(cleanup: Cleanup, force: boolean) {
 /** Cmd+N hint for the first nine sessions in sidebar order. */
 const shortcut = computed(() => new Map(orderedSessions().slice(0, 9).map((s, i) => [s.id, i + 1])))
 const shown = computed(() => new Set(app.layout.panes))
+
+function resizeSidebar(e: PointerEvent) {
+  const x0 = e.clientX
+  const w0 = app.layout.sidebar
+  drag(
+    e,
+    (m) => (live.sidebar = clamp(w0 + m.clientX - x0, 180, 400)),
+    () => {
+      if (live.sidebar !== null) app.layout.sidebar = Math.round(live.sidebar)
+      live.sidebar = null
+    },
+  )
+}
 </script>
 
 <template>
-  <aside data-drop="sidebar" class="flex h-full w-60 shrink-0 flex-col border-r border-zinc-800 text-sm" @mouseleave="armed = null">
+  <aside
+    data-drop="sidebar"
+    class="relative flex h-full shrink-0 flex-col border-r border-zinc-800 text-sm"
+    :style="{ width: `${live.sidebar ?? app.layout.sidebar}px` }"
+    @mouseleave="armed = null"
+  >
+    <div
+      class="absolute inset-y-0 -right-1 z-10 w-2 cursor-col-resize"
+      title="Drag to resize · double-click to reset"
+      @pointerdown.prevent="resizeSidebar"
+      @dblclick="app.layout.sidebar = 240"
+    />
     <header class="flex items-center justify-between px-3 pt-3 pb-1 text-xs text-zinc-500">
       <span>Projects</span>
       <button class="rounded px-1.5 py-0.5 hover:bg-zinc-800 hover:text-zinc-300" :title="`Add project (${keyLabel('O')})`" @mousedown.prevent @click="addProject()">
