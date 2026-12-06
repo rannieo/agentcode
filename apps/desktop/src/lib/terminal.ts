@@ -71,8 +71,9 @@ export class TermView {
     sessionId: number,
     resume: boolean,
     onExit: (code: number) => void,
+    optionAsMeta: boolean,
   ): Promise<TermView> {
-    const v = new TermView({ optionAsMeta: false })
+    const v = new TermView({ optionAsMeta })
     host.replaceChildren(v.el)
     v.term.open(v.el)
     v.ro.observe(v.el)
@@ -177,6 +178,10 @@ export class TermView {
 
   focus() {
     this.term.focus()
+  }
+
+  setOptionAsMeta(on: boolean) {
+    this.term.options.macOptionIsMeta = on
   }
 
   paste(text: string) {

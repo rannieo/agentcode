@@ -8,6 +8,7 @@ import SessionPane from './components/SessionPane.vue'
 import NewSession from './components/NewSession.vue'
 import StartGuide from './components/StartGuide.vue'
 import CommandPalette from './components/CommandPalette.vue'
+import SettingsPanel from './components/SettingsPanel.vue'
 import { addProject, app, closeFocused, copySelection, load, openPanel, pasteClipboard, pastePaths, reviewChanges, showIndex, split, toggleSide } from './lib/app.ts'
 
 // Diff viewer, highlighter and timeline load the first time the panel opens (perf rule 8).
@@ -24,6 +25,7 @@ function onMenu(id: string) {
   else if (id === 'toggle-panel') toggleSide()
   else if (id === 'review-changes') reviewChanges()
   else if (id === 'command-palette') app.palette = !app.palette
+  else if (id === 'settings') app.settingsOpen = !app.settingsOpen
   else if (id === 'show-guide') {
     app.panel = null
     app.guide = true
@@ -60,6 +62,7 @@ onMounted(async () => {
       <NewSession v-if="app.panel" />
       <StartGuide v-else-if="app.guide || !app.sessions.length" />
       <CommandPalette v-if="app.palette" @run="onMenu" />
+      <SettingsPanel v-if="app.settingsOpen" />
     </main>
     <SidePanel v-if="app.layout.side.open" />
   </div>

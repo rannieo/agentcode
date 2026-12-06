@@ -26,6 +26,7 @@ fn key(id: &str) -> String {
         "toggle-panel" => "Backslash",
         "review-changes" => "G",
         "command-palette" => "K",
+        "settings" => "Comma",
         "copy" => "C",
         "paste" => "V",
         "quit" => "Q",
@@ -54,6 +55,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
 
     let mut app_menu = SubmenuBuilder::new(app, "AgentCode")
         .about(None)
+        .separator()
+        .item(&item("settings", "Settings…")?)
         .separator();
     app_menu = if mac {
         app_menu.hide().hide_others().separator().quit()
@@ -183,6 +186,7 @@ mod tests {
             "toggle-panel",
             "review-changes",
             "command-palette",
+            "settings",
             "session-1",
             "session-9",
         ];

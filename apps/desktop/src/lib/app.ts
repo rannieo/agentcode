@@ -2,12 +2,14 @@ import { nextTick, reactive, watch } from 'vue'
 import { listen } from '@tauri-apps/api/event'
 import { commands, type Agent, type AgentConfig, type Cleanup, type Project, type Session_Serialize as Session } from '../bindings.ts'
 import { TermView, shellQuote } from './terminal.ts'
+import { defaultSettings, parseSettings } from './settings.ts'
 
 export type { Agent, AgentConfig, Cleanup, Project, Session }
 /** Right panel (⌘\\): follows the focused pane. */
 export type Side = { open: boolean; tab: 'changes' | 'activity'; width: number }
 type Layout = { panes: (number | null)[]; dir: 'row' | 'col'; focus: number; side: Side }
 const defaultSide = (): Side => ({ open: false, tab: 'changes', width: 440 })
+export type { Settings, Theme } from './settings.ts'
 /** What the agent is doing, from the step 4 observer (src-tauri/src/observer.rs). */
 export type Activity = 'working' | 'needs' | 'done' | 'idle'
 
@@ -25,6 +27,9 @@ export const app = reactive({
   panel: null as null | { projectId: number | null; skipProject: boolean },
   /** ⌘K command palette. */
   palette: false,
+  /** ⌘, settings panel. */
+  settingsOpen: false,
+  settings: defaultSettings(),
   /** ⌘G asked for keyboard focus in the Changes list; ChangesTab takes it once its files load. */
   review: false,
   /** Help → Getting Started reopened the guide (it also shows while there are no sessions). */
@@ -95,7 +100,7 @@ export async function start(id: number, resume: boolean) {
   views.get(id)?.dispose()
   views.delete(id)
   app.status[id] = 'running'
-  const v = await TermView.start(host, id, resume, () => (app.status[id] = 'exited'))
+  const v = await TermView.start(host, id, resume, () => (app.status[id] = 'exited'), app.settings.optionAsMeta)
   views.set(id, v)
   if (!v.alive) app.status[id] = 'exited'
   sync()
@@ -119,6 +124,7 @@ function vacate(i: number) {
 /** Cmd+W: kill the focused pane's session (it stays in the sidebar), or collapse an empty split. */
 export async function closeFocused() {
   if (app.palette) return void (app.palette = false)
+  if (app.settingsOpen) return void (app.settingsOpen = false)
   if (app.panel) return void (app.panel = null)
   const i = app.layout.focus
   const id = app.layout.panes[i]
@@ -307,9 +313,19 @@ export async function load() {
     () => JSON.stringify(app.layout),
     (json) => void commands.layoutSave(json),
   )
+  app.settings = parseSettings(st.settings)
+  watch(
+    () => JSON.stringify(app.settings),
+    (json) => void commands.settingsSave(json),
+  )
+  watch(
+    () => app.settings.optionAsMeta,
+    (on) => views.forEach((v) => v.setOptionAsMeta(on)),
+  )
   // Window hidden or minimized: every session buffers in Rust (perf rule 4).
   document.addEventListener('visibilitychange', () => {
     const visible = document.visibilityState === 'visible'
     for (const id of app.layout.panes) if (id !== null) views.get(id)?.setVisible(visible)
   })
 }
+

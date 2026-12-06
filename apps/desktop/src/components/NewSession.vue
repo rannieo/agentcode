@@ -10,9 +10,9 @@ const step = ref<'project' | 'agent' | 'branch'>(panel.skipProject && panel.proj
 const filter = ref('')
 const projectId = ref(panel.projectId)
 const agents: Agent[] = ['claude', 'codex', 'shell']
-const agent = ref<Agent>('claude')
+const agent = ref<Agent>(app.settings.defaultAgent)
 // Bypass default: on for Claude, off for Codex (its flag also disables the sandbox).
-const bypass = ref(true)
+const bypass = ref(agent.value === 'claude')
 watch(agent, (a) => (bypass.value = a === 'claude'))
 
 // New worktree is the default in git repos; other folders skip it.

@@ -281,6 +281,8 @@ pub struct AppState {
     sessions: Vec<Session>,
     /// Opaque UI layout JSON, owned by the frontend.
     layout: Option<String>,
+    /// Opaque settings JSON, owned by the frontend.
+    settings: Option<String>,
 }
 
 #[tauri::command]
@@ -301,6 +303,35 @@ pub fn state_load(store: State<'_, Store>) -> CmdResult<AppState> {
             .collect::<CmdResult<_>>()?,
         sessions: store.sessions().map_err(err)?,
         layout: store.kv_get("layout").map_err(err)?,
+        settings: store.kv_get("settings").map_err(err)?,
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn settings_save(store: State<'_, Store>, settings: String) -> CmdResult<()> {
+    store.kv_set("settings", &settings).map_err(err)
+}
+
+#[derive(serde::Serialize, specta::Type)]
+pub struct DbInfo {
+    path: String,
+    /// The database plus its WAL and shared-memory files.
+    bytes: f64,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn db_info(app: AppHandle) -> CmdResult<DbInfo> {
+    let path = app.path().app_data_dir().map_err(err)?.join("agentcode.db");
+    let size = |suffix: &str| {
+        let mut p = path.clone().into_os_string();
+        p.push(suffix);
+        std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
+    };
+    Ok(DbInfo {
+        bytes: (size("") + size("-wal") + size("-shm")) as f64,
+        path: path.display().to_string(),
     })
 }
 

@@ -9,6 +9,8 @@ export const commands = {
 	/**  Called after the project/layout restore and native menu listener registration. */
 	menuReady: (options?: InvokeOptions) => __TAURI_INVOKE<null>("menu_ready", undefined, options),
 	layoutSave: (layout: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("layout_save", { layout }, options),
+	settingsSave: (settings: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_save", { settings }, options),
+	dbInfo: (options?: InvokeOptions) => __TAURI_INVOKE<DbInfo>("db_info", undefined, options),
 	projectAdd: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<Project>("project_add", { path }, options),
 	projectPick: (options?: InvokeOptions) => __TAURI_INVOKE<Project | null>("project_pick", undefined, options),
 	projectDelete: (id: number, cleanup: Cleanup, force: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("project_delete", { id, cleanup, force }, options),
@@ -78,6 +80,8 @@ export type AppState_Deserialize = {
 	sessions: Session_Deserialize[],
 	/**  Opaque UI layout JSON, owned by the frontend. */
 	layout?: string | null,
+	/**  Opaque settings JSON, owned by the frontend. */
+	settings?: string | null,
 };
 
 export type AppState_Serialize = {
@@ -86,6 +90,8 @@ export type AppState_Serialize = {
 	sessions: Session_Serialize[],
 	/**  Opaque UI layout JSON, owned by the frontend. */
 	layout: string | null,
+	/**  Opaque settings JSON, owned by the frontend. */
+	settings: string | null,
 };
 
 /**  Where the checked-out branch stands against its remote. */
@@ -117,6 +123,12 @@ export type BranchState_Serialize = {
 
 /**  What to remove along with a session that has its own worktree. Keep is the default. */
 export type Cleanup = "keep" | "worktree" | "both";
+
+export type DbInfo = {
+	path: string,
+	/**  The database plus its WAL and shared-memory files. */
+	bytes: number | null,
+};
 
 export type FileChange = FileChange_Serialize | FileChange_Deserialize;
 

@@ -13,6 +13,7 @@ export function actions(mac: boolean): Action[] {
     { id: 'split-down', name: 'Split Down', key: mac ? '⇧⌘D' : 'Ctrl+Shift+E' },
     { id: 'toggle-panel', name: 'Changes and Activity', key: k('\\') },
     { id: 'review-changes', name: 'Review Changes', key: k('G') },
+    { id: 'settings', name: 'Settings…', key: k(',') },
     { id: 'show-guide', name: 'Getting Started', key: '' },
   ]
 }

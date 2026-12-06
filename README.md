@@ -83,6 +83,7 @@ brings them back.
 | `⌘\` | `Ctrl+Shift+\` | Changes and Activity panel |
 | `⌘K` | `Ctrl+Shift+K` | Command palette: jump to a session or run any action |
 | `⌘G` | `Ctrl+Shift+G` | Review changes by keyboard |
+| `⌘,` | `Ctrl+Shift+,` | Settings: Option as Meta, default agent, database size |
 | `⌘C` / `⌘V` | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / paste |
 
 On Linux, plain `Ctrl` keys always go to the terminal, so `Ctrl+C`, `Ctrl+D` and

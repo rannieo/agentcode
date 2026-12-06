@@ -17,6 +17,8 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             state_load,
             menu::menu_ready,
             layout_save,
+            settings_save,
+            db_info,
             project_add,
             project_pick,
             project_delete,
