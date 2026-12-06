@@ -116,9 +116,13 @@ pnpm check          # clippy, cargo tests, vue-tsc, eslint, frontend tests
 ## Status
 
 Early (v0.x). Projects, sessions, splits, status badges, worktrees, diffs,
-activity, and commit/push/PR work today. Next: acceptance tests for idle power,
-memory and process cleanup, then settings, a command palette and theming.
-Windows comes later.
+activity, and commit/push/PR work today. Next: settings, a command palette and
+theming. Windows comes later.
+
+Measured on an M-series Mac with three idle shell sessions (app plus its WebKit
+processes): about 90 MB of memory; CPU near 0% in the background or hidden and
+1-2.5% in front with a terminal focused, from WebKit's text-cursor animation.
+Run `apps/desktop/scripts/acceptance.sh` to check your own machine.
 
 ## Contributing
 
