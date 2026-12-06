@@ -15,7 +15,7 @@ const agent = ref<Agent>(app.settings.defaultAgent)
 const bypass = ref(agent.value === 'claude')
 watch(agent, (a) => (bypass.value = a === 'claude'))
 
-// New worktree is the default in git repos; other folders skip it.
+// New worktree is the default for agents in git repos; shells and other folders skip it.
 const isRepo = ref(false)
 const worktree = ref(true)
 watch(
@@ -23,7 +23,8 @@ watch(
   async (id) => (isRepo.value = id !== null && (await commands.projectIsRepo(id).catch(() => false))),
   { immediate: true },
 )
-const useWorktree = computed(() => isRepo.value && worktree.value)
+const offersWorktree = computed(() => isRepo.value && agent.value !== 'shell')
+const useWorktree = computed(() => offersWorktree.value && worktree.value)
 const branch = ref('')
 const error = ref('')
 const busy = ref(false)
@@ -73,7 +74,7 @@ function onAgentKey(e: KeyboardEvent) {
   else if (key === 'x') agent.value = 'codex'
   else if (key === 's') agent.value = 'shell'
   else if (key === 'b' && agent.value !== 'shell') bypass.value = !bypass.value
-  else if (key === 'w' && isRepo.value) worktree.value = !worktree.value
+  else if (key === 'w' && offersWorktree.value) worktree.value = !worktree.value
   else if (e.key === 'Enter' && useWorktree.value) toBranch()
   else if (e.key === 'Enter') void submit()
   else if (e.key === 'Escape') void closePanel()
@@ -157,7 +158,7 @@ async function submit() {
         <input type="checkbox" :checked="bypass" class="accent-red-500" tabindex="-1" @click.prevent />
         Start in permission bypass <span class="text-zinc-600">B</span>
       </label>
-      <label v-if="isRepo" class="mt-2 flex items-center gap-2 text-xs text-zinc-400" @mousedown.prevent="worktree = !worktree">
+      <label v-if="offersWorktree" class="mt-2 flex items-center gap-2 text-xs text-zinc-400" @mousedown.prevent="worktree = !worktree">
         <input type="checkbox" :checked="worktree" tabindex="-1" @click.prevent />
         New worktree and branch <span class="text-zinc-600">W</span>
       </label>

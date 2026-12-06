@@ -15,8 +15,9 @@ diff panel and status badges around them.
   Nothing is re-implemented or wrapped.
 - **Projects and sessions.** A sidebar of folders and their sessions. Split panes,
   `⌘1`–`⌘9` to jump, and hidden sessions buffer output instead of rendering.
-- **Worktree per session.** Optionally start a session on a new branch in its own
-  worktree under `~/.agentcode/worktrees/<project>/<branch>`. When you delete
+- **Worktree per session.** Optionally start a Claude or Codex session on a new
+  branch in its own worktree under `~/.agentcode/worktrees/<project>/<branch>`.
+  Shells start in the project folder. When you delete
   it you choose to keep it, remove the worktree, or remove the worktree and
   branch. AgentCode warns about uncommitted files and commits that exist only
   on that branch before anything is lost.
