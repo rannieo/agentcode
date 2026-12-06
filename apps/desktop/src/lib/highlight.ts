@@ -1,9 +1,10 @@
 // Shiki, loaded the first time a diff is shown (perf rule 8). JavaScript regex engine: no
 // WebAssembly, so the CSP stays as it is. Grammars are bundled chunks, never fetched.
-import type { HighlighterGeneric, ThemedToken } from 'shiki'
+import type { HighlighterGeneric } from 'shiki'
 
-export type { ThemedToken }
-const THEME = 'github-dark-default'
+/** A token's colour in each app theme, so switching themes needs no re-highlighting. */
+export type Token = { content: string; dark?: string; light?: string }
+const THEMES = { dark: 'github-dark-default', light: 'github-light-default' }
 // Note: whole-diff highlighting gets slow past this; plain text beyond it.
 const MAX_LINES = 4000
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -15,13 +16,13 @@ async function highlighter() {
       import('shiki'),
       import('shiki/engine/javascript'),
     ])
-    return createHighlighter({ themes: [THEME], langs: [], engine: createJavaScriptRegexEngine({ forgiving: true }) })
+    return createHighlighter({ themes: Object.values(THEMES), langs: [], engine: createJavaScriptRegexEngine({ forgiving: true }) })
   })()
   return shiki
 }
 
 /** Tokens per line, or null for unknown languages and huge diffs. */
-export async function tokenize(path: string, lines: string[]): Promise<ThemedToken[][] | null> {
+export async function tokenize(path: string, lines: string[]): Promise<Token[][] | null> {
   if (!lines.length || lines.length > MAX_LINES) return null
   const { bundledLanguagesInfo } = await import('shiki')
   const name = (path.split('/').pop() ?? '').toLowerCase()
@@ -31,5 +32,7 @@ export async function tokenize(path: string, lines: string[]): Promise<ThemedTok
   const h = await highlighter()
   await h.loadLanguage(lang)
   // One block, so multi-line strings and comments color right across neighboring lines.
-  return h.codeToTokensBase(lines.join('\n'), { lang, theme: THEME })
+  return h
+    .codeToTokensWithThemes(lines.join('\n'), { lang, themes: THEMES })
+    .map((line) => line.map((t) => ({ content: t.content, dark: t.variants.dark?.color, light: t.variants.light?.color })))
 }

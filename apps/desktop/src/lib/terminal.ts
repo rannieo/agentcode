@@ -4,7 +4,8 @@ import { Channel } from '@tauri-apps/api/core'
 import { commands } from '../bindings.ts'
 import { xtermHandlesKey } from './keys.ts'
 
-const theme = {
+export const termThemes = {
+  dark: {
   background: '#111214',
   foreground: '#d4d4d8',
   cursor: '#d4d4d8',
@@ -18,6 +19,22 @@ const theme = {
   magenta: '#c084fc', brightMagenta: '#d8b4fe',
   cyan: '#22d3ee', brightCyan: '#67e8f9',
   white: '#d4d4d8', brightWhite: '#fafafa',
+  },
+  light: {
+    background: '#fafafa',
+    foreground: '#27272a',
+    cursor: '#27272a',
+    cursorAccent: '#fafafa',
+    selectionBackground: '#d4d4d8',
+    black: '#27272a', brightBlack: '#71717a',
+    red: '#dc2626', brightRed: '#b91c1c',
+    green: '#15803d', brightGreen: '#166534',
+    yellow: '#a16207', brightYellow: '#854d0e',
+    blue: '#2563eb', brightBlue: '#1d4ed8',
+    magenta: '#9333ea', brightMagenta: '#7e22ce',
+    cyan: '#0e7490', brightCyan: '#155e75',
+    white: '#a1a1aa', brightWhite: '#d4d4d8',
+  },
 }
 
 export const shellQuote = (p: string) => `'${p.replaceAll("'", `'\\''`)}'`
@@ -43,7 +60,7 @@ export class TermView {
   private disposed = false
   alive = false
 
-  private constructor(opts: { optionAsMeta: boolean }) {
+  private constructor(opts: { optionAsMeta: boolean; theme: 'dark' | 'light' }) {
     this.el.className = 'h-full w-full'
     this.term = new Terminal({
       cursorBlink: false, // perf rule 1: a blinking cursor repaints forever
@@ -53,7 +70,7 @@ export class TermView {
       fontSize: 13,
       lineHeight: 1,
       scrollback: 10_000,
-      theme,
+      theme: termThemes[opts.theme],
       // CLIs opt in to the kitty keyboard protocol themselves (Shift+Enter etc.); we never remap keys.
       vtExtensions: { kittyKeyboard: true },
     })
@@ -72,10 +89,11 @@ export class TermView {
     resume: boolean,
     onExit: (code: number) => void,
     optionAsMeta: boolean,
+    theme: 'dark' | 'light',
   ): Promise<TermView> {
     // xterm measures the cell size once at open: the bundled font must be loaded by then.
     await document.fonts.load('13px "JetBrains Mono"')
-    const v = new TermView({ optionAsMeta })
+    const v = new TermView({ optionAsMeta, theme })
     host.replaceChildren(v.el)
     v.term.open(v.el)
     v.ro.observe(v.el)
@@ -184,6 +202,10 @@ export class TermView {
 
   setOptionAsMeta(on: boolean) {
     this.term.options.macOptionIsMeta = on
+  }
+
+  setTheme(theme: 'dark' | 'light') {
+    this.term.options.theme = termThemes[theme]
   }
 
   paste(text: string) {

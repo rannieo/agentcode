@@ -1,5 +1,6 @@
 import { nextTick, reactive, watch } from 'vue'
 import { listen } from '@tauri-apps/api/event'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import { commands, type Agent, type AgentConfig, type Cleanup, type Project, type Session_Serialize as Session } from '../bindings.ts'
 import { TermView, shellQuote } from './terminal.ts'
 import { defaultSettings, parseSettings } from './settings.ts'
@@ -30,6 +31,8 @@ export const app = reactive({
   /** ⌘, settings panel. */
   settingsOpen: false,
   settings: defaultSettings(),
+  /** The theme in effect: settings.theme with System resolved. */
+  theme: 'dark' as 'dark' | 'light',
   /** ⌘G asked for keyboard focus in the Changes list; ChangesTab takes it once its files load. */
   review: false,
   /** Help → Getting Started reopened the guide (it also shows while there are no sessions). */
@@ -100,7 +103,7 @@ export async function start(id: number, resume: boolean) {
   views.get(id)?.dispose()
   views.delete(id)
   app.status[id] = 'running'
-  const v = await TermView.start(host, id, resume, () => (app.status[id] = 'exited'), app.settings.optionAsMeta)
+  const v = await TermView.start(host, id, resume, () => (app.status[id] = 'exited'), app.settings.optionAsMeta, app.theme)
   views.set(id, v)
   if (!v.alive) app.status[id] = 'exited'
   sync()
@@ -322,6 +325,12 @@ export async function load() {
     () => app.settings.optionAsMeta,
     (on) => views.forEach((v) => v.setOptionAsMeta(on)),
   )
+  watch(() => app.settings.theme, applyTheme, { immediate: true })
+  prefersLight.addEventListener('change', applyTheme)
+  watch(
+    () => app.theme,
+    (t) => views.forEach((v) => v.setTheme(t)),
+  )
   // Window hidden or minimized: every session buffers in Rust (perf rule 4).
   document.addEventListener('visibilitychange', () => {
     const visible = document.visibilityState === 'visible'
@@ -329,3 +338,14 @@ export async function load() {
   })
 }
 
+
+// The window's appearance drives prefers-color-scheme, so System hands it back to the OS first.
+const prefersLight = matchMedia('(prefers-color-scheme: light)')
+function applyTheme() {
+  const t = app.settings.theme
+  void getCurrentWindow()
+    .setTheme(t === 'system' ? null : t)
+    .catch(() => {})
+  app.theme = t === 'system' ? (prefersLight.matches ? 'light' : 'dark') : t
+  document.documentElement.dataset.theme = app.theme
+}

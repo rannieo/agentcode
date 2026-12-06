@@ -1,13 +1,18 @@
 <script setup lang="ts">
 import { onMounted, ref, useTemplateRef } from 'vue'
 import { commands, type DbInfo } from '../bindings.ts'
-import { agentName, app, focusPane, type Agent } from '../lib/app.ts'
+import { agentName, app, focusPane, type Agent, type Theme } from '../lib/app.ts'
 
 // ⌘,: keyboard-first. Up/Down pick a row, Left/Right/Space change it, Esc goes back.
 const box = useTemplateRef<HTMLDivElement>('box')
 const db = ref<DbInfo | null>(null)
 const agents = Object.keys(agentName) as Agent[]
-const rows = ['optionAsMeta', 'defaultAgent'] as const
+const themes: [Theme, string][] = [
+  ['dark', 'Dark'],
+  ['light', 'Light'],
+  ['system', 'System'],
+]
+const rows = ['theme', 'optionAsMeta', 'defaultAgent'] as const
 const row = ref(0)
 
 onMounted(async () => {
@@ -17,7 +22,9 @@ onMounted(async () => {
 
 function change(r: (typeof rows)[number], step: number) {
   const s = app.settings
-  if (r === 'optionAsMeta') s.optionAsMeta = !s.optionAsMeta
+  const next = <T,>(list: T[], cur: T) => list[(list.indexOf(cur) + step + list.length) % list.length]
+  if (r === 'theme') s.theme = next(themes.map(([t]) => t), s.theme)
+  else if (r === 'optionAsMeta') s.optionAsMeta = !s.optionAsMeta
   else s.defaultAgent = agents[(agents.indexOf(s.defaultAgent) + step + agents.length) % agents.length]
 }
 
@@ -51,7 +58,26 @@ const rowClass = (i: number) => (i === row.value ? 'bg-zinc-800' : '')
   >
     <p class="px-4 pb-2 text-xs text-zinc-500">Settings · ↑↓ choose · ←→ change · Esc close</p>
 
-    <div class="flex items-center gap-3 px-4 py-2" :class="rowClass(0)" @mousedown.prevent="(row = 0), change('optionAsMeta', 1)">
+    <div class="flex items-center gap-3 px-4 py-2" :class="rowClass(0)" @mousedown.prevent="row = 0">
+      <div class="flex-1">
+        <p>Theme</p>
+        <p class="text-xs text-zinc-500">System follows your OS appearance.</p>
+      </div>
+      <div class="flex shrink-0 gap-1">
+        <button
+          v-for="[t, name] in themes"
+          :key="t"
+          tabindex="-1"
+          class="rounded px-2 py-0.5 text-xs"
+          :class="t === app.settings.theme ? 'bg-zinc-200 text-zinc-900' : 'text-zinc-400 hover:bg-zinc-800'"
+          @mousedown.prevent="app.settings.theme = t"
+        >
+          {{ name }}
+        </button>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-3 px-4 py-2" :class="rowClass(1)" @mousedown.prevent="(row = 1), change('optionAsMeta', 1)">
       <div class="flex-1">
         <p>Option as Meta</p>
         <p class="text-xs text-zinc-500">Option works as Alt in the terminal (Option+B/F jump words), but no longer types characters like € or ñ.</p>
@@ -61,7 +87,7 @@ const rowClass = (i: number) => (i === row.value ? 'bg-zinc-800' : '')
       </span>
     </div>
 
-    <div class="flex items-center gap-3 px-4 py-2" :class="rowClass(1)" @mousedown.prevent="row = 1">
+    <div class="flex items-center gap-3 px-4 py-2" :class="rowClass(2)" @mousedown.prevent="row = 2">
       <div class="flex-1">
         <p>Default agent</p>
         <p class="text-xs text-zinc-500">Preselected in New Session.</p>

@@ -5,7 +5,7 @@ import { commands, type BranchState_Serialize as BranchState, type FileChange_Se
 import { app, focusPane, serial, type Session } from '../lib/app.ts'
 import { listMove } from '../lib/keys.ts'
 import { parsePatch, sideBySide, type Line } from '../lib/diff.ts'
-import { tokenize, type ThemedToken } from '../lib/highlight.ts'
+import { tokenize, type Token } from '../lib/highlight.ts'
 
 // Worktree session: everything since its base commit. Current checkout: uncommitted.
 const props = defineProps<{ session: Session }>()
@@ -17,7 +17,7 @@ const files = shallowRef<FileChange[]>([])
 const error = ref('')
 const selected = ref<string | null>(null)
 const lines = shallowRef<Line[]>([])
-const tokens = shallowRef<ThemedToken[][] | null>(null)
+const tokens = shallowRef<Token[][] | null>(null)
 const diffError = ref('')
 const split = ref(false)
 const expanded = ref(false)
@@ -251,7 +251,7 @@ const opened = new Set<number>()
             <span class="w-10 shrink-0 pr-1 text-right text-zinc-600 select-none">{{ l.new ?? '' }}</span>
             <span class="w-4 shrink-0 text-center text-zinc-500 select-none">{{ l.kind === 'add' ? '+' : l.kind === 'del' ? '−' : '' }}</span>
             <span class="pr-4 whitespace-pre"
-              ><template v-if="tokens?.[l.i]"><span v-for="(t, n) in tokens[l.i]" :key="n" :style="{ color: t.color }">{{ t.content }}</span></template
+              ><template v-if="tokens?.[l.i]"><span v-for="(t, n) in tokens[l.i]" :key="n" :style="{ color: t[app.theme] }">{{ t.content }}</span></template
               ><template v-else>{{ l.text }}</template></span
             >
           </div>
@@ -266,7 +266,7 @@ const opened = new Set<number>()
               <template v-if="l">
                 <span class="w-10 shrink-0 pr-1 text-right text-zinc-600 select-none">{{ side === 0 ? l.old : l.new }}</span>
                 <span class="pr-4 whitespace-pre"
-                  ><template v-if="tokens?.[l.i]"><span v-for="(t, n) in tokens[l.i]" :key="n" :style="{ color: t.color }">{{ t.content }}</span></template
+                  ><template v-if="tokens?.[l.i]"><span v-for="(t, n) in tokens[l.i]" :key="n" :style="{ color: t[app.theme] }">{{ t.content }}</span></template
                   ><template v-else>{{ l.text }}</template></span
                 >
               </template>
