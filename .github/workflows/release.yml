@@ -10,7 +10,26 @@ permissions:
   contents: write
 
 jobs:
+  # One draft first: builds that each looked for it in parallel used to create duplicates.
+  draft:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          if [ "$PRE" = true ]; then set -- --prerelease; fi
+          gh release create "$TAG" --repo "$REPO" --draft --verify-tag "$@" \
+            --title "AgentCode $TAG" --notes "$NOTES"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          PRE: ${{ startsWith(github.ref_name, 'v0.') }}
+          NOTES: |
+            macOS: open the .dmg and drag AgentCode to Applications. The build is not signed yet, so allow it once in System Settings → Privacy & Security → Open Anyway (or run `xattr -dr com.apple.quarantine /Applications/AgentCode.app`).
+            Linux: the AppImage (`chmod +x`, then run it) or the .deb, for x86_64 (amd64) and arm64 (aarch64).
+            Install `claude` and/or `codex` separately.
+
   build:
+    needs: draft
     strategy:
       fail-fast: false
       matrix:
@@ -46,13 +65,7 @@ jobs:
         with:
           projectPath: apps/desktop
           tagName: ${{ github.ref_name }}
-          releaseName: AgentCode ${{ github.ref_name }}
-          releaseBody: |
-            macOS: open the .dmg and drag AgentCode to Applications. The build is not signed yet, so allow it once in System Settings → Privacy & Security → Open Anyway (or run `xattr -dr com.apple.quarantine /Applications/AgentCode.app`).
-            Linux: the AppImage (`chmod +x`, then run it) or the .deb, for x86_64 (amd64) and arm64 (aarch64).
-            Install `claude` and/or `codex` separately.
           releaseDraft: true
-          prerelease: ${{ startsWith(github.ref_name, 'v0.') }}
           args: ${{ matrix.args }}
 
   publish:
