@@ -49,6 +49,9 @@ diff panel and status badges around them.
   flags are passed per session.
 - Permission-bypass flags are only used for sessions where you turned them on.
 - It only signals processes it started. No process scanning.
+- Closing a session, quitting or a crash ends everything the session started,
+  including servers an agent left running. Jobs you detach in a shell with
+  `nohup` or `disown` keep running, as they would after closing a terminal.
 - Delete means delete: rows are removed and the database is vacuumed.
 
 ## Getting started

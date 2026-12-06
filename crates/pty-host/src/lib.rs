@@ -2,17 +2,24 @@
 //!
 //! Every session is spawned by portable-pty with `setsid()`, so the child is a
 //! session + process-group leader (pgid == pid). We only ever signal pgids we
-//! spawned. If the app dies without cleanup, closing the PTY master makes the
-//! kernel SIGHUP the session's foreground group, so children don't outlive us.
+//! spawned. The leader is reaped only once its session is dropped: until then its
+//! zombie keeps the pgid from being reused, so signalling the group can never hit
+//! someone else's processes. Dropping a session SIGKILLs whatever is left in its
+//! group (jobs that ignored SIGHUP or outlived the leader).
+//!
+//! If the app dies without cleanup, the kernel SIGHUPs each session's foreground
+//! group; the reaper ([`run_reaper`], see [`PtyHost::with_reaper`]) kills the rest.
 //!
 //! Hidden sessions (perf rule 4): while a session is hidden its output goes into a
 //! bounded ring buffer instead of the sink. Showing it flushes the buffer. If the ring
 //! overflowed, an empty chunk is sent first: the UI must reset the terminal, write the
 //! retained tail, and nudge the size so the program repaints.
 
+use std::collections::HashSet;
 use std::collections::{HashMap, VecDeque};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
+use std::process::{ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex};
@@ -29,6 +36,8 @@ const MAX_BATCH: usize = 256 * 1024;
 pub const RING_CAP: usize = 4 * 1024 * 1024;
 /// Grace period between SIGHUP and SIGKILL.
 const KILL_GRACE: Duration = Duration::from_secs(2);
+/// After a leader exits, how long the rest of its group gets before SIGKILL.
+const SETTLE: Duration = Duration::from_millis(200);
 
 pub type SessionId = u32;
 pub type OnData = Box<dyn FnMut(Vec<u8>) + Send>;
@@ -158,9 +167,6 @@ impl ExitFlag {
         *self.done.lock().unwrap() = true;
         self.cv.notify_all();
     }
-    fn is_set(&self) -> bool {
-        *self.done.lock().unwrap()
-    }
     /// Returns true if exited before `deadline`.
     fn wait_until(&self, deadline: Instant) -> bool {
         let mut done = self.done.lock().unwrap();
@@ -216,28 +222,154 @@ struct Session {
     output: Arc<Mutex<Output>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     writer: Mutex<Box<dyn Write + Send>>,
+    /// The leader has exited (it stays unreaped until this session is dropped).
     exited: Arc<ExitFlag>,
+    reaper: Option<Arc<ReaperLink>>,
+    /// Dropped with the session: tells the waiter it may reap the leader now.
+    _release: mpsc::Sender<()>,
 }
 
 impl Session {
     fn signal(&self, sig: libc::c_int) {
-        // Once the leader is reaped its pgid may be recycled; never signal after that.
-        if !self.exited.is_set() {
-            // SAFETY: plain syscall on a pgid we spawned.
-            unsafe { libc::killpg(self.pgid, sig) };
+        // SAFETY: plain syscall on a pgid we spawned. The leader isn't reaped while this
+        // session exists (see module docs), so the pgid can't belong to anyone else.
+        unsafe { libc::killpg(self.pgid, sig) };
+    }
+}
+
+impl Drop for Session {
+    /// The session is gone: nothing in its group may outlive it.
+    fn drop(&mut self) {
+        self.signal(libc::SIGKILL);
+        if let Some(r) = &self.reaper {
+            r.send(&format!("-{}", self.pgid));
+        }
+        // `_release` drops after this, letting the waiter reap the leader.
+    }
+}
+
+/// The app's side of the reaper: started with the first session, told each pgid.
+struct ReaperLink {
+    cmd: Mutex<Option<Command>>,
+    stdin: Mutex<Option<ChildStdin>>,
+}
+
+impl ReaperLink {
+    fn send(&self, line: &str) {
+        let mut stdin = self.stdin.lock().unwrap();
+        if stdin.is_none()
+            && let Some(mut cmd) = self.cmd.lock().unwrap().take()
+        {
+            // Own process group, so signals aimed at the app's group don't take it down.
+            use std::os::unix::process::CommandExt;
+            let child = cmd
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0)
+                .spawn();
+            *stdin = child.ok().and_then(|mut c| c.stdin.take());
+        }
+        // The pipe is close-on-exec, so sessions never hold it open: EOF means we're gone.
+        if let Some(w) = stdin.as_mut()
+            && writeln!(w, "{line}").and_then(|()| w.flush()).is_err()
+        {
+            *stdin = None;
         }
     }
+}
+
+/// The reaper process's main loop. Reads `+<pgid>` / `-<pgid>` lines until EOF, which
+/// means the app is gone (quit, crash or SIGKILL), then SIGHUPs and SIGKILLs every group
+/// still listed. Blocks on the read; costs nothing while the app runs.
+pub fn run_reaper(input: impl Read) {
+    // SAFETY: setting signal dispositions at process start.
+    unsafe {
+        libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        libc::signal(libc::SIGINT, libc::SIG_IGN);
+    }
+    let mut live = HashSet::new();
+    for line in BufReader::new(input).lines() {
+        let Ok(line) = line else { break };
+        let (op, n) = line.split_at(line.len().min(1));
+        match (op, n.parse::<libc::pid_t>()) {
+            ("+", Ok(g)) if g > 1 => {
+                live.insert(g);
+            }
+            ("-", Ok(g)) => {
+                live.remove(&g);
+            }
+            _ => {}
+        }
+    }
+    if live.is_empty() {
+        return;
+    }
+    for &g in &live {
+        // SAFETY: plain syscalls on pgids the app spawned and never released.
+        unsafe { libc::killpg(g, libc::SIGHUP) };
+    }
+    // Note: the app's zombies were reaped when it died, so a group emptied by the HUP
+    // could in theory be reused within this window; 500 ms makes that vanishingly rare.
+    thread::sleep(Duration::from_millis(500));
+    for &g in &live {
+        unsafe { libc::killpg(g, libc::SIGKILL) };
+    }
+}
+
+/// Waits for `pid` to exit without reaping it (its zombie keeps the pgid reserved).
+fn wait_keep_zombie(pid: libc::pid_t) -> u32 {
+    // SAFETY: zeroed siginfo_t is a valid out-parameter for waitid.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    loop {
+        let r = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if r == 0 {
+            break;
+        }
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return u32::MAX;
+        }
+    }
+    if info.si_code != libc::CLD_EXITED {
+        return 1; // killed by a signal, as portable-pty reports it
+    }
+    #[cfg(target_os = "linux")]
+    let status = unsafe { info.si_status() };
+    #[cfg(not(target_os = "linux"))]
+    let status = info.si_status;
+    status as u32
 }
 
 #[derive(Default)]
 pub struct PtyHost {
     sessions: Mutex<HashMap<SessionId, Arc<Session>>>,
     next_id: AtomicU32,
+    reaper: Option<Arc<ReaperLink>>,
 }
 
 impl PtyHost {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Like [`new`](Self::new), plus crash safety: `reaper` (a command that runs
+    /// [`run_reaper`] on its stdin, e.g. this executable with a flag) is started with the
+    /// first session and kills every session's group if this process dies.
+    pub fn with_reaper(reaper: Command) -> Self {
+        Self {
+            reaper: Some(Arc::new(ReaperLink {
+                cmd: Mutex::new(Some(reaper)),
+                stdin: Mutex::new(None),
+            })),
+            ..Self::default()
+        }
     }
 
     pub fn spawn(&self, opts: SpawnOpts, on_data: OnData, on_exit: OnExit) -> Result<SessionId> {
@@ -325,17 +457,24 @@ impl PtyHost {
                 let _ = flushed_tx.send(());
             })?;
 
-        // Waiter: reaps the child, lets final output flush, then reports exit.
+        // Waiter: notices the leader's exit (without reaping), lets final output flush,
+        // reports it, then reaps once the session is dropped.
         let exit_flag = exited.clone();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
         thread::Builder::new()
             .name("pty-wait".into())
             .spawn(move || {
-                let code = child.wait().map(|s| s.exit_code()).unwrap_or(u32::MAX);
+                let code = wait_keep_zombie(pgid);
                 exit_flag.set();
                 // Note: bounded wait so a grandchild holding the tty can't stall the exit event.
                 let _ = flushed_rx.recv_timeout(Duration::from_millis(500));
                 on_exit(code);
+                let _ = release_rx.recv(); // errors once the session is dropped
+                let _ = child.wait();
             })?;
+        if let Some(r) = &self.reaper {
+            r.send(&format!("+{pgid}"));
+        }
 
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let session = Session {
@@ -344,6 +483,8 @@ impl PtyHost {
             master: Mutex::new(pair.master),
             writer: Mutex::new(writer),
             exited,
+            reaper: self.reaper.clone(),
+            _release: release_tx,
         };
         self.sessions.lock().unwrap().insert(id, Arc::new(session));
         Ok(id)
@@ -393,7 +534,8 @@ impl PtyHost {
         Ok(self.get(id)?.pgid as u32)
     }
 
-    /// SIGHUP the session's process group, SIGKILL after a grace period, and forget it.
+    /// SIGHUP the session's process group and forget it. Once the leader has exited
+    /// (or after a grace period) the session is dropped, which SIGKILLs what's left.
     pub fn close(&self, id: SessionId) -> Result<()> {
         let s = self
             .sessions
@@ -403,9 +545,10 @@ impl PtyHost {
             .ok_or(Error::UnknownSession(id))?;
         s.signal(libc::SIGHUP);
         thread::spawn(move || {
-            if !s.exited.wait_until(Instant::now() + KILL_GRACE) {
-                s.signal(libc::SIGKILL);
+            if s.exited.wait_until(Instant::now() + KILL_GRACE) {
+                thread::sleep(SETTLE);
             }
+            drop(s);
         });
         Ok(())
     }
@@ -423,11 +566,10 @@ impl PtyHost {
             s.signal(libc::SIGHUP);
         }
         let deadline = Instant::now() + grace;
-        for s in &all {
-            if !s.exited.wait_until(deadline) {
-                s.signal(libc::SIGKILL);
-            }
+        if all.iter().all(|s| s.exited.wait_until(deadline)) {
+            thread::sleep(SETTLE.min(grace));
         }
+        drop(all); // SIGKILLs every group (see `Drop for Session`)
     }
 }
 
@@ -698,6 +840,102 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// Output so far, once it contains `key:<pid>`.
+    fn pid_from(out: &Arc<Mutex<(Vec<u8>, usize)>>, key: &str) -> i32 {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let s = String::from_utf8_lossy(&out.lock().unwrap().0).to_string();
+            if let Some(p) = s
+                .split(&format!("{key}:"))
+                .nth(1)
+                .and_then(|r| r.split_whitespace().next()?.parse::<i32>().ok())
+            {
+                return p;
+            }
+            assert!(Instant::now() < deadline, "no {key} pid in {s:?}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn assert_gone(pid: i32, what: &str) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(Instant::now() < deadline, "{what} ({pid}) survived");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A job that ignores SIGHUP, under a leader that exits on it (what `nohup`, MCP
+    /// servers and daemons look like to us).
+    const STUBBORN: &str = "(trap '' HUP; exec sleep 60) & echo \"bg:$!\"; exec sleep 60";
+
+    #[test]
+    fn close_kills_jobs_that_ignore_hup() {
+        let host = PtyHost::new();
+        let (id, (out, exit)) = run(&host, sh(STUBBORN));
+        let bg = pid_from(&out, "bg");
+        host.close(id).unwrap();
+        exit.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_gone(bg, "HUP-ignoring job after close()");
+    }
+
+    #[test]
+    fn close_all_kills_jobs_that_ignore_hup() {
+        let host = PtyHost::new();
+        let (_, (out, _)) = run(&host, sh(STUBBORN));
+        let bg = pid_from(&out, "bg");
+        host.close_all(Duration::from_millis(500));
+        assert_gone(bg, "HUP-ignoring job after close_all()");
+    }
+
+    /// Stand-in app for `reaper_cleans_up_after_a_crash`; runs only when that test asks.
+    #[test]
+    #[ignore = "helper process"]
+    fn standin_app() {
+        if std::env::var("PTY_HOST_ROLE").as_deref() != Ok("app") {
+            return;
+        }
+        let mut reaper = Command::new(std::env::current_exe().unwrap());
+        reaper
+            .args([
+                "--exact",
+                "tests::standin_reaper",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("PTY_HOST_ROLE", "reaper");
+        let host = PtyHost::with_reaper(reaper);
+        let (_, (out, _)) = run(&host, sh(STUBBORN));
+        println!("bg={}", pid_from(&out, "bg"));
+        thread::sleep(Duration::from_secs(60)); // the test SIGKILLs us
+    }
+
+    #[test]
+    #[ignore = "helper process"]
+    fn standin_reaper() {
+        if std::env::var("PTY_HOST_ROLE").as_deref() == Ok("reaper") {
+            run_reaper(std::io::stdin());
+        }
+    }
+
+    #[test]
+    fn reaper_cleans_up_after_a_crash() {
+        let mut app = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::standin_app", "--ignored", "--nocapture"])
+            .env("PTY_HOST_ROLE", "app")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let bg = BufReader::new(app.stdout.take().unwrap())
+            .lines()
+            .find_map(|l| l.ok()?.strip_prefix("bg=")?.parse::<i32>().ok())
+            .expect("stand-in app reported no job");
+        app.kill().unwrap(); // SIGKILL: no cleanup code runs in the app
+        app.wait().unwrap();
+        assert_gone(bg, "HUP-ignoring job after the app was killed");
     }
 
     #[test]

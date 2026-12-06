@@ -69,6 +69,12 @@ fn main() {
         }
         return;
     }
+    // Crash safety for sessions: our own executable, told each session's process group;
+    // when this process dies in any way it kills what's left (pty_host::run_reaper).
+    if std::env::args().nth(1).as_deref() == Some("--reaper") {
+        pty_host::run_reaper(std::io::stdin().lock());
+        return;
+    }
     let builder = specta_builder();
     #[cfg(debug_assertions)]
     export_bindings(&builder);
@@ -76,7 +82,14 @@ fn main() {
     std::thread::spawn(commands::session_env);
 
     tauri::Builder::default()
-        .manage(PtyHost::new())
+        .manage(match std::env::current_exe() {
+            Ok(exe) => {
+                let mut reaper = std::process::Command::new(exe);
+                reaper.arg("--reaper");
+                PtyHost::with_reaper(reaper)
+            }
+            Err(_) => PtyHost::new(),
+        })
         .manage(std::sync::Mutex::new(menu::NewSessionShortcut::default()))
         .invoke_handler(builder.invoke_handler())
         .menu(menu::build)
