@@ -31,6 +31,10 @@ diff panel and status badges around them.
 - **Status badges.** Running, done and "needs you", from Claude hooks passed per
   session and from Codex's own notifications. Your global CLI settings are never
   touched.
+- **Work and personal accounts.** Pick which `~/.claude*` or `~/.codex*` config
+  folder new sessions use, for example to keep a work account apart from a
+  personal one. Use it for that, not to rotate accounts past usage limits:
+  that breaks Anthropic's and OpenAI's terms.
 
 ![Changes panel next to a shell session](docs/media/changes.png)
 
