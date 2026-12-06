@@ -9,7 +9,7 @@
     "lint": "eslint .",
     "typecheck": "vue-tsc --noEmit",
     "test": "node --test 'src/**/*.test.ts'",
-    "check": "pnpm typecheck && pnpm lint && pnpm test"
+    "check": "pnpm typecheck && pnpm lint && pnpm test && node scripts/check-no-network.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.12.5",
