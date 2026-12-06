@@ -3,3 +3,16 @@ node_modules/
 dist/
 apps/desktop/src-tauri/gen/
 .DS_Store
+
+# Local assistant/agent and editor-tool files: never published
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md
+.claude/
+.codex/
+.impeccable/
+*handoff*
+
+# Private design notes
+docs/spec.md
+docs/decisions.md

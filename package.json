@@ -5,6 +5,13 @@
   "scripts": {
     "dev": "pnpm -C apps/desktop tauri dev",
     "build": "pnpm -C apps/desktop tauri build",
-    "check": "cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && pnpm -C apps/desktop check"
-  }
+    "check": "cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && pnpm -C apps/desktop check",
+    "prepare": "git config core.hooksPath .githooks",
+    "commitlint": "commitlint --edit"
+  },
+  "devDependencies": {
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0"
+  },
+  "license": "MIT"
 }
