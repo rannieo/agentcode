@@ -35,7 +35,7 @@ test('macOS: only Cmd shortcuts are claimed by the app', () => {
 })
 
 test('Linux: only Ctrl+Shift app keys and Alt+digit are claimed', () => {
-  for (const key of ['t', 'o', 'w', 'd', 'e', 'g', 'c', 'v', 'q', '\\'])
+  for (const key of ['t', 'o', 'w', 'd', 'e', 'g', 'k', 'c', 'v', 'q', '\\'])
     assert.equal(xtermHandlesKey(ev({ key, ctrlKey: true, shiftKey: true }), false), false, `Ctrl+Shift+${key}`)
   for (const key of ['1', '5', '9']) assert.equal(xtermHandlesKey(ev({ key, altKey: true }), false), false, `Alt+${key}`)
   for (const k of [{ key: 'r', ctrlKey: true, shiftKey: true }, { key: '0', altKey: true }, { key: 't', metaKey: true }])

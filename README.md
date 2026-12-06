@@ -81,6 +81,7 @@ brings them back.
 | `⌘D` / `⇧⌘D` | `Ctrl+Shift+D` / `Ctrl+Shift+E` | Split right / down |
 | `⌘1`–`⌘9` | `Alt+1`–`Alt+9` | Jump to session |
 | `⌘\` | `Ctrl+Shift+\` | Changes and Activity panel |
+| `⌘K` | `Ctrl+Shift+K` | Command palette: jump to a session or run any action |
 | `⌘G` | `Ctrl+Shift+G` | Review changes by keyboard |
 | `⌘C` / `⌘V` | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / paste |
 

@@ -1,17 +1,17 @@
 /**
  * Keyboard rule: AgentCode claims only its own shortcuts and leaves everything else to xterm,
  * which encodes it and sends it raw to the PTY (Ctrl / Option / Esc / Shift+Tab combos).
- * macOS: only Cmd shortcuts. Linux: only Ctrl+Shift+{T,O,W,D,E,G,C,V,Q,\} and Alt+1–9, so
+ * macOS: only Cmd shortcuts. Linux: only Ctrl+Shift+{T,O,W,D,E,G,K,C,V,Q,\} and Alt+1–9, so
  * plain Ctrl (interrupt, EOF, delete word...) always reaches the CLI.
  * Returning false makes xterm ignore the event so the native menu gets it.
  */
-const IS_MAC = typeof navigator === 'undefined' || /Mac/.test(navigator.userAgent)
+export const IS_MAC = typeof navigator === 'undefined' || /Mac/.test(navigator.userAgent)
 
 type Key = Pick<KeyboardEvent, 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'code'>
 
 export function xtermHandlesKey(ev: Key, mac = IS_MAC): boolean {
   if (mac) return !ev.metaKey
-  const ctrlShift = ev.ctrlKey && ev.shiftKey && !ev.altKey && /^(Key[TOWDEGCVQ]|Backslash)$/.test(ev.code)
+  const ctrlShift = ev.ctrlKey && ev.shiftKey && !ev.altKey && /^(Key[TOWDEGKCVQ]|Backslash)$/.test(ev.code)
   const altDigit = ev.altKey && !ev.ctrlKey && !ev.shiftKey && /^Digit[1-9]$/.test(ev.code)
   return !(ctrlShift || altDigit)
 }

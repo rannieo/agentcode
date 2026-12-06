@@ -23,6 +23,8 @@ export const app = reactive({
   layout: { panes: [null], dir: 'row', focus: 0, side: defaultSide() } as Layout,
   /** New-session panel; projectId preselects a project, skipProject jumps to the agent step. */
   panel: null as null | { projectId: number | null; skipProject: boolean },
+  /** ⌘K command palette. */
+  palette: false,
   /** ⌘G asked for keyboard focus in the Changes list; ChangesTab takes it once its files load. */
   review: false,
   /** Help → Getting Started reopened the guide (it also shows while there are no sessions). */
@@ -116,6 +118,7 @@ function vacate(i: number) {
 
 /** Cmd+W: kill the focused pane's session (it stays in the sidebar), or collapse an empty split. */
 export async function closeFocused() {
+  if (app.palette) return void (app.palette = false)
   if (app.panel) return void (app.panel = null)
   const i = app.layout.focus
   const id = app.layout.panes[i]

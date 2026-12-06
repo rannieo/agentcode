@@ -25,6 +25,7 @@ fn key(id: &str) -> String {
         }
         "toggle-panel" => "Backslash",
         "review-changes" => "G",
+        "command-palette" => "K",
         "copy" => "C",
         "paste" => "V",
         "quit" => "Q",
@@ -89,6 +90,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         session = session.item(&item(&format!("session-{n}"), &format!("Session {n}"))?);
     }
     let view = SubmenuBuilder::new(app, "View")
+        .item(&item("command-palette", "Command Palette…")?)
+        .separator()
         .item(&item("toggle-panel", "Changes and Activity")?)
         .item(&item("review-changes", "Review Changes")?)
         .build()?;
@@ -179,6 +182,7 @@ mod tests {
             "split-down",
             "toggle-panel",
             "review-changes",
+            "command-palette",
             "session-1",
             "session-9",
         ];
