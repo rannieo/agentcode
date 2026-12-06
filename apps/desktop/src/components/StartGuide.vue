@@ -51,7 +51,7 @@ function newSession() {
             <kbd>{{ label('O') }}</kbd>.
           </p>
           <p v-else-if="i === 1" class="mt-0.5 text-zinc-400">
-            Press <kbd>{{ label('T') }}</kbd>, pick the project, then Claude, Codex or a shell. In a git repo the session gets its own
+            Press <kbd>{{ label('T') }}</kbd>, pick the project, then Claude, Codex or a shell. In a git repo an agent gets its own
             branch and worktree, so agents don't share a checkout.
           </p>
           <p v-else class="mt-0.5 text-zinc-400">

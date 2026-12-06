@@ -19,6 +19,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             layout_save,
             settings_save,
             db_info,
+            db_clear,
             project_add,
             project_pick,
             project_delete,

@@ -313,6 +313,15 @@ pub fn settings_save(store: State<'_, Store>, settings: String) -> CmdResult<()>
     store.kv_set("settings", &settings).map_err(err)
 }
 
+/// Ends every session's processes, then erases the database. Worktrees, branches and the
+/// CLIs' transcripts stay on disk.
+#[tauri::command(async)]
+#[specta::specta]
+pub fn db_clear(store: State<'_, Store>, host: State<'_, PtyHost>) -> CmdResult<()> {
+    host.close_all(std::time::Duration::from_millis(500));
+    store.clear_all().map_err(err)
+}
+
 #[derive(serde::Serialize, specta::Type)]
 pub struct DbInfo {
     path: String,

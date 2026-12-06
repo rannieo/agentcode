@@ -11,6 +11,11 @@ export const commands = {
 	layoutSave: (layout: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("layout_save", { layout }, options),
 	settingsSave: (settings: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_save", { settings }, options),
 	dbInfo: (options?: InvokeOptions) => __TAURI_INVOKE<DbInfo>("db_info", undefined, options),
+	/**
+	 *  Ends every session's processes, then erases the database. Worktrees, branches and the
+	 *  CLIs' transcripts stay on disk.
+	 */
+	dbClear: (options?: InvokeOptions) => __TAURI_INVOKE<null>("db_clear", undefined, options),
 	projectAdd: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<Project>("project_add", { path }, options),
 	projectPick: (options?: InvokeOptions) => __TAURI_INVOKE<Project | null>("project_pick", undefined, options),
 	projectDelete: (id: number, cleanup: Cleanup, force: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("project_delete", { id, cleanup, force }, options),

@@ -213,6 +213,13 @@ impl Store {
         scrub(&db)
     }
 
+    /// Erases every project, session and kv entry (layout, settings, accounts).
+    pub fn clear_all(&self) -> Result<()> {
+        let db = self.db();
+        db.execute_batch("DELETE FROM sessions; DELETE FROM projects; DELETE FROM kv;")?;
+        scrub(&db)
+    }
+
     pub fn create_session(&self, s: NewSession<'_>) -> Result<Session> {
         let db = self.db();
         let now = now_ms();
@@ -438,5 +445,17 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn clear_all_erases_everything() {
+        let s = Store::open_in_memory().unwrap();
+        let p = s.add_project("/tmp/x").unwrap();
+        s.create_session(session(p.id, "a")).unwrap();
+        s.kv_set("settings", "{}").unwrap();
+        s.clear_all().unwrap();
+        assert!(s.projects().unwrap().is_empty());
+        assert!(s.sessions().unwrap().is_empty());
+        assert_eq!(s.kv_get("settings").unwrap(), None);
     }
 }
