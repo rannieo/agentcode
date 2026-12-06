@@ -42,9 +42,11 @@ fn key(id: &str) -> String {
 
 pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let item = |id: &str, text: &str| {
-        MenuItemBuilder::with_id(id, text)
-            .accelerator(key(id))
-            .build(app)
+        let b = MenuItemBuilder::with_id(id, text);
+        match key(id) {
+            k if k.is_empty() => b.build(app),
+            k => b.accelerator(k).build(app),
+        }
     };
     let mac = cfg!(target_os = "macos");
 
@@ -92,6 +94,9 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     if mac {
         window = window.fullscreen();
     }
+    let help = SubmenuBuilder::new(app, "Help")
+        .item(&item("show-guide", "Getting Started")?)
+        .build()?;
 
     MenuBuilder::new(app)
         .items(&[
@@ -100,6 +105,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &session.build()?,
             &view,
             &window.build()?,
+            &help,
         ])
         .build()
 }

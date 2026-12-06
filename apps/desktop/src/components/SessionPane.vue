@@ -58,7 +58,7 @@ function resume() {
       <button ref="resume" class="rounded bg-zinc-800 px-2 py-0.5 text-zinc-100 hover:bg-zinc-700" @click="resume">{{ resumeLabel }} ⏎</button>
     </div>
 
-    <div v-else-if="!session" class="absolute inset-0 grid place-items-center text-xs text-zinc-500">
+    <div v-else-if="!session && app.sessions.length" class="absolute inset-0 grid place-items-center text-xs text-zinc-500">
       {{ label('T') }} new session · or pick one in the sidebar
     </div>
   </div>

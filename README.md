@@ -53,6 +53,17 @@ diff panel and status badges around them.
 - It only signals processes it started. No process scanning.
 - Delete means delete: rows are removed and the database is vacuumed.
 
+## Getting started
+
+1. **Add a project:** `+ Add`, drop a folder on the sidebar, or `⌘O`.
+2. **Start a session:** `⌘T`, pick the project, then Claude, Codex or a shell.
+   In a git repo you can give it its own branch and worktree.
+3. **Review and ship:** `⌘\` opens Changes. Check files, write a message,
+   commit, then push and open the pull request.
+
+The app shows these steps until your first session. Help → Getting Started
+brings them back.
+
 ## Shortcuts
 
 | macOS | Linux | Action |

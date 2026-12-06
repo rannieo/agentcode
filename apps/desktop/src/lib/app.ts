@@ -23,6 +23,8 @@ export const app = reactive({
   layout: { panes: [null], dir: 'row', focus: 0, side: defaultSide() } as Layout,
   /** New-session panel; projectId preselects a project, skipProject jumps to the agent step. */
   panel: null as null | { projectId: number | null; skipProject: boolean },
+  /** Help → Getting Started reopened the guide (it also shows while there are no sessions). */
+  guide: false,
   error: '',
 })
 
@@ -135,6 +137,7 @@ export async function split(dir: 'row' | 'col') {
 
 /** Cmd+T (no id): preselect the focused session's project. Sidebar "+": that project, agent step. */
 export function openPanel(projectId: number | null = null) {
+  app.guide = false
   const current = app.sessions.find((s) => s.id === app.layout.panes[app.layout.focus])
   app.panel = {
     projectId: projectId ?? current?.project_id ?? app.projects[0]?.id ?? null,

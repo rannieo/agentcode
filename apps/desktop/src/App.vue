@@ -6,6 +6,7 @@ import { commands } from './bindings.ts'
 import ProjectSidebar from './components/ProjectSidebar.vue'
 import SessionPane from './components/SessionPane.vue'
 import NewSession from './components/NewSession.vue'
+import StartGuide from './components/StartGuide.vue'
 import { addProject, app, closeFocused, copySelection, load, openPanel, pasteClipboard, pastePaths, showIndex, split, toggleSide } from './lib/app.ts'
 
 // Diff viewer, highlighter and timeline load the first time the panel opens (perf rule 8).
@@ -20,7 +21,10 @@ function onMenu(id: string) {
   else if (id === 'split-right') void split('row')
   else if (id === 'split-down') void split('col')
   else if (id === 'toggle-panel') toggleSide()
-  else if (id === 'copy') void copySelection()
+  else if (id === 'show-guide') {
+    app.panel = null
+    app.guide = true
+  } else if (id === 'copy') void copySelection()
   else if (id === 'paste') void pasteClipboard()
   else if (id.startsWith('session-')) showIndex(Number(id.slice('session-'.length)))
 }
@@ -51,6 +55,7 @@ onMounted(async () => {
     <main class="relative flex min-w-0 flex-1" :class="app.layout.dir === 'col' ? 'flex-col' : 'flex-row'">
       <SessionPane v-for="(_, i) in app.layout.panes" :key="i" :index="i" />
       <NewSession v-if="app.panel" />
+      <StartGuide v-else-if="app.guide || !app.sessions.length" />
     </main>
     <SidePanel v-if="app.layout.side.open" />
   </div>
